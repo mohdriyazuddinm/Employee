@@ -2,11 +2,11 @@ import React, { useState, useMemo } from 'react';
 import { Card } from 'primereact/card';
 import { InputText } from 'primereact/inputtext';
 import { Dropdown } from 'primereact/dropdown';
-import { Avatar } from 'primereact/avatar';
 import { Tag } from 'primereact/tag';
 import { TabView, TabPanel } from 'primereact/tabview';
 import { OrganizationChart } from 'primereact/organizationchart';
-import { DEPARTMENT_FILTER_OPTIONS, getDepartmentSeverity, getInitials } from '../../constants/departments.js';
+import EmployeeAvatar from '../EmployeeAvatar.jsx';
+import { DEPARTMENT_FILTER_OPTIONS, getDepartmentSeverity } from '../../constants/departments.js';
 
 export default function DirectoryOrgModule({ directory = [] }) {
   const [search, setSearch] = useState('');
@@ -75,11 +75,7 @@ export default function DirectoryOrgModule({ directory = [] }) {
     const emp = node.data;
     return (
       <div className="flex flex-column align-items-center text-center gap-1" style={{ minWidth: '130px' }}>
-        {emp.photoUrl ? (
-          <Avatar image={emp.photoUrl} shape="circle" size="large" />
-        ) : (
-          <Avatar label={getInitials(emp.name)} shape="circle" size="large" style={{ background: 'var(--theme-gradient)', color: '#fff', fontWeight: 700 }} />
-        )}
+        <EmployeeAvatar src={emp.photoUrl} name={emp.name} size="large" />
         <div className="font-bold text-xs text-900 mt-1">{emp.name}</div>
         <div className="text-xs text-600">{emp.designation}</div>
       </div>
@@ -131,11 +127,7 @@ export default function DirectoryOrgModule({ directory = [] }) {
                 <div key={emp.id} className="col-12 md:col-6 lg:col-4">
                   <div className="p-3 border-round-xl border-1 theme-card-border bg-white h-full flex flex-column gap-2">
                     <div className="flex align-items-center gap-3">
-                      {emp.photoUrl ? (
-                        <Avatar image={emp.photoUrl} size="large" shape="circle" />
-                      ) : (
-                        <Avatar label={getInitials(emp.name)} size="large" shape="circle" style={{ background: 'var(--theme-gradient)', color: '#fff', fontWeight: 700 }} />
-                      )}
+                      <EmployeeAvatar src={emp.photoUrl} name={emp.name} size="large" />
                       <div className="min-w-0">
                         <div className="font-bold text-sm text-900 white-space-nowrap overflow-hidden text-overflow-ellipsis">{emp.name}</div>
                         <div className="text-xs text-600">{emp.designation}</div>

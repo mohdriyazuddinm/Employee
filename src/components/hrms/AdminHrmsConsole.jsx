@@ -3,8 +3,8 @@ import { DataTable } from 'primereact/datatable';
 import { Column } from 'primereact/column';
 import { Tag } from 'primereact/tag';
 import { Button } from 'primereact/button';
-import { Avatar } from 'primereact/avatar';
 import { ProgressBar } from 'primereact/progressbar';
+import EmployeeAvatar from '../EmployeeAvatar.jsx';
 import { TabView, TabPanel } from 'primereact/tabview';
 import { Dialog } from 'primereact/dialog';
 import { Rating } from 'primereact/rating';
@@ -30,16 +30,7 @@ import {
 function EmployeeCell({ row }) {
   return (
     <div className="flex align-items-center gap-2 white-space-nowrap">
-      {row.employeePhotoUrl ? (
-        <Avatar image={row.employeePhotoUrl} shape="circle" size="normal" />
-      ) : (
-        <Avatar
-          label={getInitials(row.employeeName)}
-          shape="circle"
-          size="normal"
-          style={{ background: 'var(--theme-gradient)', color: '#fff', fontWeight: 700, fontSize: '0.75rem' }}
-        />
-      )}
+      <EmployeeAvatar src={row.employeePhotoUrl} name={row.employeeName} size="normal" />
       <div>
         <div className="font-bold text-900 text-sm">{row.employeeName}</div>
         <div className="text-xs text-500">

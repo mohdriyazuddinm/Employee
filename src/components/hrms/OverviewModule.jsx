@@ -1,10 +1,10 @@
 import React from 'react';
 import { Card } from 'primereact/card';
-import { Avatar } from 'primereact/avatar';
 import { Button } from 'primereact/button';
 import { Tag } from 'primereact/tag';
 import { ProgressBar } from 'primereact/progressbar';
-import { formatJoiningDate, getDepartmentSeverity, getInitials } from '../../constants/departments.js';
+import EmployeeAvatar from '../EmployeeAvatar.jsx';
+import { formatJoiningDate, getDepartmentSeverity } from '../../constants/departments.js';
 
 export default function OverviewModule({ data, onNavigate }) {
   const {
@@ -51,17 +51,13 @@ export default function OverviewModule({ data, onNavigate }) {
       <div className="hrms-page-banner">
         <div className="flex flex-wrap align-items-center justify-content-between gap-4 w-full">
           <div className="flex align-items-center gap-3">
-            {employee?.photoUrl ? (
-              <Avatar image={employee.photoUrl} size="xlarge" shape="circle" className="shadow-2" style={{ width: '4.5rem', height: '4.5rem' }} />
-            ) : (
-              <Avatar
-                label={getInitials(employee?.name)}
-                size="xlarge"
-                shape="circle"
-                className="shadow-2"
-                style={{ width: '4.5rem', height: '4.5rem', background: 'var(--theme-gradient)', color: '#ffffff', fontWeight: 800 }}
-              />
-            )}
+            <EmployeeAvatar
+              src={employee?.photoUrl}
+              name={employee?.name}
+              size="xlarge"
+              className="shadow-2"
+              style={{ width: '4.5rem', height: '4.5rem' }}
+            />
             <div>
               <div className="flex align-items-center gap-2 flex-wrap">
                 <h2 className="m-0 text-2xl font-black text-900">Welcome back, {employee?.name}</h2>

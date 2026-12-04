@@ -1,12 +1,11 @@
 import React from 'react';
 import { Card } from 'primereact/card';
-import { Avatar } from 'primereact/avatar';
 import { Tag } from 'primereact/tag';
 import { Button } from 'primereact/button';
 import { Skeleton } from 'primereact/skeleton';
+import EmployeeAvatar from './EmployeeAvatar.jsx';
 import {
   getDepartmentSeverity,
-  getInitials,
   formatJoiningDate
 } from '../constants/departments.js';
 
@@ -57,22 +56,7 @@ export default function EmployeeCardGrid({
             <div className="flex flex-column justify-content-between h-full gap-3">
               <div className="flex align-items-start justify-content-between gap-2">
                 <div className="flex align-items-center gap-3 min-w-0">
-                  {emp.photoUrl ? (
-                    <Avatar
-                      image={emp.photoUrl}
-                      size="xlarge"
-                      shape="circle"
-                      className="shadow-2 flex-shrink-0"
-                    />
-                  ) : (
-                    <Avatar
-                      label={getInitials(emp.name)}
-                      size="xlarge"
-                      shape="circle"
-                      className="flex-shrink-0"
-                      style={{ backgroundColor: '#4f46e5', color: '#ffffff' }}
-                    />
-                  )}
+                  <EmployeeAvatar src={emp.photoUrl} name={emp.name} size="xlarge" className="shadow-2 flex-shrink-0" />
                   <div className="min-w-0">
                     <h3 className="m-0 text-lg font-bold text-900 white-space-nowrap overflow-hidden text-overflow-ellipsis">
                       {emp.name}

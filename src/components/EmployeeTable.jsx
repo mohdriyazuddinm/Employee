@@ -1,13 +1,12 @@
 import React from 'react';
 import { DataTable } from 'primereact/datatable';
 import { Column } from 'primereact/column';
-import { Avatar } from 'primereact/avatar';
 import { Tag } from 'primereact/tag';
 import { Button } from 'primereact/button';
 import { Skeleton } from 'primereact/skeleton';
+import EmployeeAvatar from './EmployeeAvatar.jsx';
 import {
   getDepartmentSeverity,
-  getInitials,
   formatJoiningDate
 } from '../constants/departments.js';
 
@@ -20,16 +19,7 @@ export default function EmployeeTable({
 }) {
   const employeeBodyTemplate = (row) => (
     <div className="flex align-items-center gap-3">
-      {row.photoUrl ? (
-        <Avatar image={row.photoUrl} size="large" shape="circle" className="shadow-1" />
-      ) : (
-        <Avatar
-          label={getInitials(row.name)}
-          size="large"
-          shape="circle"
-          style={{ backgroundColor: '#4f46e5', color: '#ffffff' }}
-        />
-      )}
+      <EmployeeAvatar src={row.photoUrl} name={row.name} size="large" className="shadow-1" />
       <div>
         <div className="font-bold text-900 flex align-items-center gap-2">
           <span>{row.name}</span>

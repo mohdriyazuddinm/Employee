@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Button } from 'primereact/button';
-import { Avatar } from 'primereact/avatar';
 import { Sidebar } from 'primereact/sidebar';
 import { ProgressSpinner } from 'primereact/progressspinner';
+import EmployeeAvatar from './EmployeeAvatar.jsx';
 import ThemeSwitcher from './ThemeSwitcher.jsx';
 import OverviewModule from './hrms/OverviewModule.jsx';
 import LeaveModule from './hrms/LeaveModule.jsx';
@@ -277,16 +277,7 @@ export default function EmployeeWorkspacePage({
                 className="font-semibold theme-btn-outlined"
               />
               <div className="hidden md:flex align-items-center gap-2 px-2 py-1 border-round-3xl theme-soft-pill">
-                {activeEmployee?.photoUrl ? (
-                  <Avatar image={activeEmployee.photoUrl} shape="circle" size="normal" />
-                ) : (
-                  <Avatar
-                    label={getInitials(activeEmployee?.name)}
-                    shape="circle"
-                    size="normal"
-                    style={{ background: 'var(--theme-gradient)', color: '#fff', fontWeight: 700 }}
-                  />
-                )}
+                <EmployeeAvatar src={activeEmployee?.photoUrl} name={activeEmployee?.name} size="normal" />
                 <span className="text-xs font-bold pr-1">{activeEmployee?.name}</span>
               </div>
               <Button

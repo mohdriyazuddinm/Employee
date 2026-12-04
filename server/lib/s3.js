@@ -71,25 +71,20 @@ export async function uploadEmployeePhoto(file) {
     }
   }
 
-  // 2. Free Local File Storage Fallback (Zero-cost, works immediately without AWS setup)
+  // 2. Persistent MongoDB Inline Storage Fallback (100% Free & works on Render/Vercel without S3 or ephemeral disk loss)
   try {
-    if (!fs.existsSync(UPLOADS_DIR)) {
-      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-    }
-
-    const filePath = path.join(UPLOADS_DIR, fileName);
-    fs.writeFileSync(filePath, file.buffer);
-
-    const photoUrl = `/uploads/photos/${fileName}`;
-    const photoKey = `local:${fileName}`;
+    const mimeType = file.mimetype || 'image/jpeg';
+    const base64 = file.buffer.toString('base64');
+    const photoUrl = `data:${mimeType};base64,${base64}`;
+    const photoKey = 'db:inline';
 
     return { photoUrl, photoKey };
   } catch (err) {
-    console.error('[LocalStorage] Photo save failed:', err);
+    console.error('[InlineStorage] Photo encode failed:', err);
     return {
       photoUrl: null,
       photoKey: null,
-      warning: 'Could not store image locally or on S3.'
+      warning: 'Could not process image upload.'
     };
   }
 }
@@ -98,7 +93,7 @@ export async function uploadEmployeePhoto(file) {
  * Removes an employee photo from AWS S3 or local storage.
  */
 export async function deleteEmployeePhoto(photoKey) {
-  if (!photoKey) return;
+  if (!photoKey || photoKey === 'db:inline') return;
 
   if (photoKey.startsWith('local:')) {
     try {

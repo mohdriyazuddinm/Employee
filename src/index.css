@@ -932,3 +932,10 @@ body {
 .p-rating .p-rating-item.p-rating-item-active .p-rating-icon {
   color: var(--theme-primary) !important;
 }
+
+.p-avatar img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  border-radius: 50% !important;
+}
