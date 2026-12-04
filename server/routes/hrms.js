@@ -2,6 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import prisma from '../lib/prisma.js';
 import { verifySessionToken, sanitizeEmployee } from '../lib/password.js';
+import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto } from '../lib/s3.js';
 import {
   HOLIDAY_CALENDAR,
@@ -142,7 +143,7 @@ router.get('/workspace', async (req, res) => {
     });
   } catch (err) {
     console.error('[GET /api/hrms/workspace]', err);
-    res.status(500).json({ success: false, message: err.message || 'Failed to load workspace data' });
+    res.status(500).json({ success: false, message: formatDbErrorMessage(err, 'Failed to load workspace data') });
   }
 });
 

@@ -1,6 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import prisma from '../lib/prisma.js';
+import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto, deleteEmployeePhoto } from '../lib/s3.js';
 import { sendWelcomeEmail } from '../lib/email.js';
 import { verifyEmailToken } from '../lib/otpStore.js';
@@ -62,7 +63,7 @@ router.get('/', async (req, res) => {
     res.json({ success: true, data: employees.map(sanitizeEmployee) });
   } catch (err) {
     console.error('[GET /api/employees]', err);
-    res.status(500).json({ success: false, message: err.message || 'Failed to fetch employees' });
+    res.status(500).json({ success: false, message: formatDbErrorMessage(err, 'Failed to fetch employees') });
   }
 });
 

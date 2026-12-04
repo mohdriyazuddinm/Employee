@@ -1,6 +1,7 @@
 import express from 'express';
 import prisma from '../lib/prisma.js';
 import { verifyAdminToken, sanitizeEmployee } from '../lib/password.js';
+import { formatDbErrorMessage } from '../lib/dbError.js';
 import { HOLIDAY_CALENDAR, SHIFT_SCHEDULES, OFFICE_COORDS, ensureEmployeeHrmsData } from '../lib/hrmsSeed.js';
 
 const router = express.Router();
@@ -153,7 +154,7 @@ router.get('/overview', async (req, res) => {
     console.error('[GET /api/hrms/admin/overview]', err);
     res.status(500).json({
       success: false,
-      message: err.message || 'Failed to load organization-wide HRMS data.'
+      message: formatDbErrorMessage(err, 'Failed to load organization-wide HRMS data.')
     });
   }
 });

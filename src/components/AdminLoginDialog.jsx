@@ -11,7 +11,7 @@ export default function AdminLoginDialog({
   onHide,
   onLoginSuccess
 }) {
-  const [email, setEmail] = useState('admin@company.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -77,7 +77,7 @@ export default function AdminLoginDialog({
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="admin@company.com"
+            placeholder="Enter admin email"
             required
             className="custom-input"
           />
@@ -99,20 +99,6 @@ export default function AdminLoginDialog({
             className="w-full"
             inputClassName="w-full custom-input"
           />
-        </div>
-
-        {/* Quick Credentials Info Box for Admin */}
-        <div className="p-2 border-round-lg theme-soft-pill text-xs flex flex-column gap-1">
-          <div className="font-bold flex align-items-center gap-1">
-            <i className="pi pi-shield text-xs" />
-            <span>Configured Admin Credentials (.env):</span>
-          </div>
-          <div className="text-600">
-            Email: <strong>admin@company.com</strong>
-          </div>
-          <div className="text-600">
-            Password: <strong>AdminPassword2026!</strong>
-          </div>
         </div>
 
         <div className="flex justify-content-end gap-2 pt-2">

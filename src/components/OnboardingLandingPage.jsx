@@ -169,7 +169,7 @@ export default function OnboardingLandingPage({
 
       if (res.role === 'admin' && res.adminToken) {
         sessionStorage.setItem('admin_token', res.adminToken);
-        sessionStorage.setItem('admin_email', res.admin?.email || 'admin@company.com');
+        sessionStorage.setItem('admin_email', res.admin?.email || '');
         toast.current?.show({
           severity: 'success',
           summary: 'Admin Signed In',

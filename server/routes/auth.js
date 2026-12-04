@@ -157,9 +157,9 @@ router.post('/employee-login', async (req, res) => {
     }
 
     // Check if signing in with configured Administrator credentials
-    const configuredAdminEmail = (process.env.ADMIN_EMAIL || 'admin@company.com').trim().toLowerCase();
-    const configuredAdminPassword = process.env.ADMIN_PASSWORD || 'AdminPassword2026!';
-    if (cleanId === configuredAdminEmail || cleanId === 'admin') {
+    const configuredAdminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    const configuredAdminPassword = process.env.ADMIN_PASSWORD || '';
+    if (configuredAdminEmail && configuredAdminPassword && cleanId === configuredAdminEmail) {
       if (String(password) !== configuredAdminPassword) {
         return res.status(401).json({
           success: false,
@@ -433,8 +433,15 @@ router.post('/reset-password', async (req, res) => {
 router.post('/admin-login', (req, res) => {
   try {
     const { email, password } = req.body || {};
-    const configuredAdminEmail = (process.env.ADMIN_EMAIL || 'admin@company.com').trim().toLowerCase();
-    const configuredAdminPassword = process.env.ADMIN_PASSWORD || 'AdminPassword2026!';
+    const configuredAdminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    const configuredAdminPassword = process.env.ADMIN_PASSWORD || '';
+
+    if (!configuredAdminEmail || !configuredAdminPassword) {
+      return res.status(503).json({
+        success: false,
+        message: 'Admin authentication is not configured on the server (set ADMIN_EMAIL and ADMIN_PASSWORD).'
+      });
+    }
 
     const inputEmail = String(email || '').trim().toLowerCase();
     const inputPassword = String(password || '');
