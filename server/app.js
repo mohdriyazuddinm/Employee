@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -31,6 +32,19 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/auth', authRouter);
 app.use('/api/employees', employeesRouter);
 app.use('/api/hrms', hrmsRouter);
+
+// Serve built React frontend bundle in single-service production environments (e.g. Render)
+const distDir = path.resolve(__dirname, '..', 'dist');
+const distIndex = path.join(distDir, 'index.html');
+if (fs.existsSync(distIndex)) {
+  app.use(express.static(distDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
+      return next();
+    }
+    return res.sendFile(distIndex);
+  });
+}
 
 // Global error handler (including Multer file size/type errors)
 app.use((err, _req, res, _next) => {

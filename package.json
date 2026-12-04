@@ -7,6 +7,7 @@
     "dev:client": "vite",
     "dev:api": "node --watch server/dev.js",
     "dev": "concurrently \"npm run dev:api\" \"npm run dev:client\"",
+    "start": "node server/dev.js",
     "build": "prisma generate && vite build",
     "preview": "vite preview",
     "postinstall": "prisma generate",
