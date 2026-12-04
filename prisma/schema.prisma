@@ -1,0 +1,179 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+model Employee {
+  id                  String    @id @default(auto()) @map("_id") @db.ObjectId
+  name                String
+  email               String    @unique
+  userId              String?   @unique
+  passwordHash        String?
+  resetTokenHash      String?
+  resetTokenExpiresAt DateTime?
+  designation         String
+  department          String
+  dateOfJoining       DateTime
+  photoUrl            String?
+  photoKey            String?   // Stores S3 object key or local:filename
+  location            String?   @default("Hyderabad HQ")
+  phone               String?
+  managerName         String?   @default("VP of Operations")
+  shiftName           String?   @default("General Shift (09:30 AM - 06:30 PM)")
+  annualLeaveBalance  Float     @default(14)
+  sickLeaveBalance    Float     @default(8)
+  casualLeaveBalance  Float     @default(6)
+  compOffBalance      Float     @default(2)
+  wfhBalance          Float     @default(4)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}
+
+model LeaveRequest {
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId   String   @db.ObjectId
+  leaveType    String   // Annual | Sick | Casual | Comp-Off | WFH
+  startDate    DateTime
+  endDate      DateTime
+  days         Float
+  reason       String
+  status       String   @default("Pending") // Pending | Approved | Rejected
+  approverName String   @default("Department Manager")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([employeeId])
+}
+
+model AttendanceLog {
+  id                   String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId           String   @db.ObjectId
+  dateLabel            String   // YYYY-MM-DD
+  checkInTime          String
+  checkOutTime         String?
+  status               String   @default("Present") // Present | WFH | Regularized
+  latitude             Float?
+  longitude            Float?
+  locationLabel        String?
+  withinGeoFence       Boolean  @default(true)
+  distanceMeters       Int?
+  selfieUrl            String?
+  shiftName            String   @default("General Shift (09:30 AM - 06:30 PM)")
+  regularizationNote   String?
+  regularizationStatus String?  // None | Pending | Approved
+  createdAt            DateTime @default(now())
+
+  @@index([employeeId])
+}
+
+model Payslip {
+  id               String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId       String   @db.ObjectId
+  monthLabel       String   // e.g. "November 2026"
+  year             Int
+  monthNumber      Int
+  basicSalary      Float
+  hra              Float
+  specialAllowance Float
+  bonus            Float    @default(0)
+  pfDeduction      Float
+  professionalTax  Float
+  tds              Float
+  netPay           Float
+  taxRegime        String   @default("New Regime")
+  createdAt        DateTime @default(now())
+
+  @@index([employeeId])
+}
+
+model ExpenseClaim {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId        String   @db.ObjectId
+  claimType         String   // Reimbursement | Travel Requisition
+  category          String   // Travel | Meals | Lodging | Equipment | Internet
+  title             String
+  destination       String?
+  amount            Float
+  expenseDate       DateTime
+  receiptUrl        String?
+  policyCheckStatus String   @default("Passed") // Passed | Flagged
+  policyNote        String?
+  status            String   @default("Pending") // Pending | Approved | Reimbursed
+  createdAt         DateTime @default(now())
+
+  @@index([employeeId])
+}
+
+model GoalOkr {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId     String   @db.ObjectId
+  title          String
+  quarter        String   // e.g. "Q4 2026"
+  keyResult      String
+  progress       Int      @default(0)
+  status         String   @default("On Track") // On Track | At Risk | Completed
+  appraisalCycle String   @default("Annual 2026") // Mid-Year 2026 | Annual 2026
+  selfRating     Int      @default(4)
+  managerRating  Int      @default(4)
+  peerFeedback   String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([employeeId])
+}
+
+model LearningCourse {
+  id            String    @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId    String    @db.ObjectId
+  title         String
+  category      String    // Compliance | Technical | Leadership
+  duration      String
+  mandatory     Boolean   @default(false)
+  progress      Int       @default(0)
+  status        String    @default("Not Started") // Not Started | In Progress | Completed
+  certificateId String?
+  dueDate       DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([employeeId])
+}
+
+model EngagementItem {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId     String   @db.ObjectId
+  kind           String   // Recognition | Survey
+  badgeName      String?
+  fromName       String?
+  toName         String?
+  points         Int      @default(0)
+  message        String?
+  pollQuestion   String?
+  pollOptions    String[]
+  selectedOption String?
+  npsScore       Int?
+  createdAt      DateTime @default(now())
+
+  @@index([employeeId])
+}
+
+model SupportTicket {
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId   String   @db.ObjectId
+  ticketNumber String
+  department   String   // HR | IT | Finance
+  subject      String
+  priority     String   @default("Medium") // Low | Medium | High | Urgent
+  description  String
+  status       String   @default("Open") // Open | In Progress | Resolved
+  assignedTeam String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([employeeId])
+}
