@@ -11,6 +11,7 @@ import {
   generateFallbackUserId,
   sanitizeEmployee,
   sanitizeDirectoryEmployee,
+  EMPLOYEE_SUMMARY_SELECT,
   signSessionToken
 } from '../lib/password.js';
 
@@ -58,6 +59,7 @@ router.get('/', async (req, res) => {
 
     const employees = await prisma.employee.findMany({
       where,
+      select: EMPLOYEE_SUMMARY_SELECT,
       orderBy: { createdAt: 'desc' }
     });
 
@@ -94,6 +96,7 @@ router.get('/admin-stats', async (_req, res) => {
     });
 
     const latestRegistered = await prisma.employee.findFirst({
+      select: EMPLOYEE_SUMMARY_SELECT,
       orderBy: { createdAt: 'desc' }
     });
 
@@ -110,6 +113,36 @@ router.get('/admin-stats', async (_req, res) => {
   } catch (err) {
     console.error('[GET /api/employees/admin-stats]', err);
     res.status(500).json({ success: false, message: err.message || 'Failed to fetch admin stats' });
+  }
+});
+
+// GET /api/employees/:id/photo — streams DB-stored image bytes with browser caching
+router.get('/:id/photo', async (req, res) => {
+  try {
+    const employee = await prisma.employee.findUnique({
+      where: { id: req.params.id },
+      select: { photoUrl: true, updatedAt: true }
+    });
+
+    if (!employee?.photoUrl) {
+      return res.status(404).end();
+    }
+
+    if (employee.photoUrl.startsWith('data:')) {
+      const match = employee.photoUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (!match) {
+        return res.status(404).end();
+      }
+      const mimeType = match[1];
+      const buffer = Buffer.from(match[2], 'base64');
+      res.set('Content-Type', mimeType);
+      res.set('Cache-Control', 'public, max-age=86400');
+      return res.send(buffer);
+    }
+
+    return res.redirect(employee.photoUrl);
+  } catch {
+    return res.status(404).end();
   }
 });
 

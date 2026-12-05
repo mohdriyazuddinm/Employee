@@ -24,13 +24,16 @@ export const OFFICE_COORDS = {
   radiusMeters: 500
 };
 
+const seededEmployeeIds = new Set();
+
 /**
  * Ensures an employee has baseline realistic enterprise records across all 9 HRMS modules
- * the first time they access their portal. Idempotent per collection.
+ * the first time they access their portal. Idempotent per collection & cached per process.
  */
 export async function ensureEmployeeHrmsData(employee) {
   if (!employee?.id) return;
   const employeeId = employee.id;
+  if (seededEmployeeIds.has(employeeId)) return;
 
   const [
     leaveCount,
@@ -340,4 +343,11 @@ export async function ensureEmployeeHrmsData(employee) {
   if (tasks.length > 0) {
     await Promise.all(tasks);
   }
+  seededEmployeeIds.add(employeeId);
+}
+
+export async function ensureAllEmployeesHrmsData(employees = []) {
+  const uncached = employees.filter((e) => e?.id && !seededEmployeeIds.has(e.id));
+  if (uncached.length === 0) return;
+  await Promise.all(uncached.map((emp) => ensureEmployeeHrmsData(emp)));
 }

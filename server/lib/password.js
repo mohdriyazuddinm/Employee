@@ -37,16 +37,65 @@ export function generateFallbackUserId(email = '', name = '') {
   return `${base}${suffix}`;
 }
 
+export const EMPLOYEE_SUMMARY_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  userId: true,
+  designation: true,
+  department: true,
+  dateOfJoining: true,
+  photoKey: true,
+  location: true,
+  phone: true,
+  managerName: true,
+  shiftName: true,
+  bankName: true,
+  bankAccountNumber: true,
+  bankIfsc: true,
+  bankAccountHolder: true,
+  annualLeaveBalance: true,
+  sickLeaveBalance: true,
+  casualLeaveBalance: true,
+  compOffBalance: true,
+  wfhBalance: true,
+  createdAt: true,
+  updatedAt: true
+};
+
+function resolvePublicPhotoUrl(employee) {
+  if (!employee) return null;
+  if (
+    employee.photoKey === 'db:inline' ||
+    (typeof employee.photoUrl === 'string' && employee.photoUrl.startsWith('data:'))
+  ) {
+    const version = employee.updatedAt ? new Date(employee.updatedAt).getTime() : 1;
+    return `/api/employees/${employee.id}/photo?v=${version}`;
+  }
+  if (
+    employee.photoKey &&
+    !employee.photoKey.startsWith('local:') &&
+    !employee.photoUrl &&
+    process.env.AWS_S3_BUCKET_NAME &&
+    process.env.AWS_REGION
+  ) {
+    return `https://${process.env.AWS_S3_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/${employee.photoKey}`;
+  }
+  return employee.photoUrl || null;
+}
+
 export function sanitizeEmployee(employee) {
   if (!employee) return null;
   const {
     passwordHash,
     resetTokenHash,
     resetTokenExpiresAt,
+    photoUrl: _rawPhotoUrl,
     ...safeFields
   } = employee;
   return {
     ...safeFields,
+    photoUrl: resolvePublicPhotoUrl(employee),
     hasPassword: Boolean(passwordHash)
   };
 }

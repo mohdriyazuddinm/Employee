@@ -1,8 +1,8 @@
 import express from 'express';
 import prisma from '../lib/prisma.js';
-import { verifyAdminToken, sanitizeEmployee } from '../lib/password.js';
+import { verifyAdminToken, sanitizeEmployee, EMPLOYEE_SUMMARY_SELECT } from '../lib/password.js';
 import { formatDbErrorMessage } from '../lib/dbError.js';
-import { HOLIDAY_CALENDAR, SHIFT_SCHEDULES, OFFICE_COORDS, ensureEmployeeHrmsData } from '../lib/hrmsSeed.js';
+import { HOLIDAY_CALENDAR, SHIFT_SCHEDULES, OFFICE_COORDS, ensureAllEmployeesHrmsData } from '../lib/hrmsSeed.js';
 
 const router = express.Router();
 
@@ -64,17 +64,17 @@ router.get('/overview', async (req, res) => {
       ? String(req.query.employeeId).trim()
       : null;
 
-    const existingEmployees = await prisma.employee.findMany({
+    const allEmployees = await prisma.employee.findMany({
+      select: EMPLOYEE_SUMMARY_SELECT,
       orderBy: { createdAt: 'desc' }
     });
 
-    // Ensure every employee has initialized HRMS baseline records
-    await Promise.all(existingEmployees.map((emp) => ensureEmployeeHrmsData(emp)));
+    // Ensure baseline records only for employees not yet cached in this server process
+    await ensureAllEmployeesHrmsData(allEmployees);
 
     const where = filterEmployeeId ? { employeeId: filterEmployeeId } : {};
 
     const [
-      allEmployees,
       leavesRaw,
       attendanceRaw,
       payslipsRaw,
@@ -85,7 +85,6 @@ router.get('/overview', async (req, res) => {
       ticketsRaw,
       dependentsRaw
     ] = await Promise.all([
-      prisma.employee.findMany({ orderBy: { createdAt: 'desc' } }),
       prisma.leaveRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.attendanceLog.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.payslip.findMany({ where, orderBy: [{ year: 'desc' }, { monthNumber: 'desc' }] }),

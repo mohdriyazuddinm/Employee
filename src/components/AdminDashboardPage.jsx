@@ -82,7 +82,7 @@ export default function AdminDashboardPage({
 
   useEffect(() => {
     loadHrmsOverview();
-  }, [loadHrmsOverview, employees.length]);
+  }, [loadHrmsOverview]);
 
   const handleFullRefresh = async () => {
     await Promise.all([onRefresh?.(), loadHrmsOverview()]);

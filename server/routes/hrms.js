@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import prisma from '../lib/prisma.js';
-import { verifySessionToken, sanitizeEmployee, sanitizeDirectoryEmployee } from '../lib/password.js';
+import { verifySessionToken, sanitizeEmployee, sanitizeDirectoryEmployee, EMPLOYEE_SUMMARY_SELECT } from '../lib/password.js';
 import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto } from '../lib/s3.js';
 import {
@@ -104,7 +104,7 @@ router.get('/workspace', async (req, res) => {
       dependents,
       allEmployees
     ] = await Promise.all([
-      prisma.employee.findUnique({ where: { id: employeeId } }),
+      prisma.employee.findUnique({ where: { id: employeeId }, select: EMPLOYEE_SUMMARY_SELECT }),
       prisma.leaveRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.attendanceLog.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.payslip.findMany({ where: { employeeId }, orderBy: [{ year: 'desc' }, { monthNumber: 'desc' }] }),
@@ -119,7 +119,7 @@ router.get('/workspace', async (req, res) => {
       }),
       prisma.supportTicket.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.dependent.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
-      prisma.employee.findMany({ orderBy: { name: 'asc' } })
+      prisma.employee.findMany({ select: EMPLOYEE_SUMMARY_SELECT, orderBy: { name: 'asc' } })
     ]);
 
     const surveys = myEngagement.filter((e) => e.kind === 'Survey');
