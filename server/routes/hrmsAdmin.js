@@ -82,7 +82,8 @@ router.get('/overview', async (req, res) => {
       okrsRaw,
       coursesRaw,
       engagementRaw,
-      ticketsRaw
+      ticketsRaw,
+      dependentsRaw
     ] = await Promise.all([
       prisma.employee.findMany({ orderBy: { createdAt: 'desc' } }),
       prisma.leaveRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
@@ -92,7 +93,8 @@ router.get('/overview', async (req, res) => {
       prisma.goalOkr.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.learningCourse.findMany({ where, orderBy: { createdAt: 'asc' } }),
       prisma.engagementItem.findMany({ where, orderBy: { createdAt: 'desc' } }),
-      prisma.supportTicket.findMany({ where, orderBy: { createdAt: 'desc' } })
+      prisma.supportTicket.findMany({ where, orderBy: { createdAt: 'desc' } }),
+      prisma.dependent.findMany({ where, orderBy: { createdAt: 'desc' } })
     ]);
 
     const safeEmployees = allEmployees.map(sanitizeEmployee);
@@ -106,6 +108,7 @@ router.get('/overview', async (req, res) => {
     const courses = enrichWithEmployee(coursesRaw, empMap);
     const engagement = enrichWithEmployee(engagementRaw, empMap);
     const tickets = enrichWithEmployee(ticketsRaw, empMap);
+    const dependents = enrichWithEmployee(dependentsRaw, empMap);
 
     const recognitions = engagement.filter((e) => e.kind === 'Recognition');
     const surveys = engagement.filter((e) => e.kind === 'Survey');
@@ -136,6 +139,7 @@ router.get('/overview', async (req, res) => {
         recognitions,
         surveys,
         tickets,
+        dependents,
         summary: {
           totalEmployees: safeEmployees.length,
           pendingLeaves: leaves.filter((l) => l.status === 'Pending').length,
@@ -146,7 +150,9 @@ router.get('/overview', async (req, res) => {
           totalExpenseAmount: expenses.reduce((sum, e) => sum + (e.amount || 0), 0),
           totalNetPayroll: payslips.reduce((sum, p) => sum + (p.netPay || 0), 0),
           avgOkrProgress,
-          complianceCompletionPct
+          complianceCompletionPct,
+          bankConfiguredCount: safeEmployees.filter((e) => Boolean(e.bankAccountNumber)).length,
+          dependentsCount: dependents.length
         }
       }
     });

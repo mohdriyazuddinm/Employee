@@ -26,6 +26,7 @@ const ADMIN_NAV_ITEMS = [
   { key: 'leave', label: 'Leave & WFH', icon: 'pi pi-calendar-times' },
   { key: 'attendance', label: 'Attendance & Shifts', icon: 'pi pi-map-marker' },
   { key: 'payroll', label: 'Payroll & Tax', icon: 'pi pi-wallet' },
+  { key: 'bank', label: 'Bank & Dependents', icon: 'pi pi-id-card' },
   { key: 'expenses', label: 'Travel & Expenses', icon: 'pi pi-receipt' },
   { key: 'performance', label: 'Performance & OKRs', icon: 'pi pi-chart-line' },
   { key: 'lms', label: 'LMS & Compliance', icon: 'pi pi-graduation-cap' },

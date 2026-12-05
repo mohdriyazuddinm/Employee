@@ -14,7 +14,7 @@ const REGIME_OPTIONS = [
   { label: 'Old Tax Regime', value: 'Old Regime' }
 ];
 
-export default function PayrollModule({ employee, payslips = [], toast, onRefresh }) {
+export default function PayrollModule({ employee, payslips = [], toast, onRefresh, onOpenBank }) {
   const [selectedId, setSelectedId] = useState(payslips[0]?.id || null);
   const [updatingRegime, setUpdatingRegime] = useState(false);
 
@@ -108,6 +108,22 @@ export default function PayrollModule({ employee, payslips = [], toast, onRefres
                   <div className="text-right">
                     <span className="text-xs font-bold block">Net Disbursed Salary</span>
                     <span className="text-2xl font-black">₹{activeSlip.netPay.toLocaleString()}</span>
+                    <div className="mt-1 flex align-items-center justify-content-end gap-2">
+                      <span className="text-xs">
+                        {employee?.bankName && employee?.bankAccountNumber
+                          ? `${employee.bankName} • ••••${employee.bankAccountNumber.slice(-4)} (${employee.bankIfsc})`
+                          : 'No direct deposit bank configured'}
+                      </span>
+                      {onOpenBank && (
+                        <Button
+                          label={employee?.bankAccountNumber ? 'Update Bank' : 'Add Bank Details'}
+                          link
+                          size="small"
+                          className="p-0 text-xs font-bold"
+                          onClick={onOpenBank}
+                        />
+                      )}
+                    </div>
                   </div>
                 </div>
 

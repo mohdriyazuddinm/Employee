@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import prisma from '../lib/prisma.js';
-import { verifySessionToken, sanitizeEmployee } from '../lib/password.js';
+import { verifySessionToken, sanitizeEmployee, sanitizeDirectoryEmployee } from '../lib/password.js';
 import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto } from '../lib/s3.js';
 import {
@@ -101,6 +101,7 @@ router.get('/workspace', async (req, res) => {
       myEngagement,
       teamRecognitions,
       tickets,
+      dependents,
       allEmployees
     ] = await Promise.all([
       prisma.employee.findUnique({ where: { id: employeeId } }),
@@ -117,6 +118,7 @@ router.get('/workspace', async (req, res) => {
         take: 15
       }),
       prisma.supportTicket.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
+      prisma.dependent.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.employee.findMany({ orderBy: { name: 'asc' } })
     ]);
 
@@ -138,7 +140,8 @@ router.get('/workspace', async (req, res) => {
         recognitions: teamRecognitions,
         surveys,
         tickets,
-        directory: allEmployees.map(sanitizeEmployee)
+        dependents,
+        directory: allEmployees.map(sanitizeDirectoryEmployee)
       }
     });
   } catch (err) {
@@ -598,6 +601,85 @@ router.patch('/tickets/:id', async (req, res) => {
   } catch (err) {
     console.error('[PATCH /api/hrms/tickets/:id]', err);
     res.status(500).json({ success: false, message: 'Failed to update ticket status.' });
+  }
+});
+
+// --- 9. BANK DETAILS & DEPENDENTS ---
+router.patch('/bank-details', async (req, res) => {
+  try {
+    const { bankName, bankAccountNumber, bankIfsc, bankAccountHolder } = req.body || {};
+    const cleanBankName = String(bankName || '').trim();
+    const cleanAccount = String(bankAccountNumber || '').replace(/\s+/g, '');
+    const cleanIfsc = String(bankIfsc || '').trim().toUpperCase();
+    const cleanHolder = String(bankAccountHolder || req.employee.name || '').trim();
+
+    if (!cleanBankName || cleanBankName.length < 2) {
+      return res.status(400).json({ success: false, message: 'Please enter a valid Bank Name.' });
+    }
+    if (!/^[0-9]{6,22}$/.test(cleanAccount)) {
+      return res.status(400).json({ success: false, message: 'Account Number must contain 6 to 22 digits.' });
+    }
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Enter a valid 11-character IFSC Code (e.g. HDFC0001234).'
+      });
+    }
+
+    const updated = await prisma.employee.update({
+      where: { id: req.employee.id },
+      data: {
+        bankName: cleanBankName,
+        bankAccountNumber: cleanAccount,
+        bankIfsc: cleanIfsc,
+        bankAccountHolder: cleanHolder
+      }
+    });
+
+    res.json({ success: true, data: sanitizeEmployee(updated) });
+  } catch (err) {
+    console.error('[PATCH /api/hrms/bank-details]', err);
+    res.status(500).json({ success: false, message: 'Failed to save bank details.' });
+  }
+});
+
+router.post('/dependents', async (req, res) => {
+  try {
+    const { name, relationship, dateOfBirth, phone, coveredInInsurance = true } = req.body || {};
+    if (!String(name || '').trim() || !String(relationship || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Dependent name and relationship are required.' });
+    }
+
+    const created = await prisma.dependent.create({
+      data: {
+        employeeId: req.employee.id,
+        name: String(name).trim(),
+        relationship: String(relationship).trim(),
+        dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null,
+        phone: phone ? String(phone).trim() : null,
+        coveredInInsurance: Boolean(coveredInInsurance)
+      }
+    });
+
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    console.error('[POST /api/hrms/dependents]', err);
+    res.status(500).json({ success: false, message: 'Failed to add dependent.' });
+  }
+});
+
+router.delete('/dependents/:id', async (req, res) => {
+  try {
+    const existing = await prisma.dependent.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.employeeId !== req.employee.id) {
+      return res.status(404).json({ success: false, message: 'Dependent record not found.' });
+    }
+
+    await prisma.dependent.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: 'Dependent removed.' });
+  } catch (err) {
+    console.error('[DELETE /api/hrms/dependents/:id]', err);
+    res.status(500).json({ success: false, message: 'Failed to remove dependent.' });
   }
 });
 

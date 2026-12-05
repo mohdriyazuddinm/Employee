@@ -14,6 +14,7 @@ import LmsModule from './hrms/LmsModule.jsx';
 import EngagementModule from './hrms/EngagementModule.jsx';
 import DirectoryOrgModule from './hrms/DirectoryOrgModule.jsx';
 import TicketsModule from './hrms/TicketsModule.jsx';
+import BankDependentsModule from './hrms/BankDependentsModule.jsx';
 import { fetchHrmsWorkspace, forgotPassword } from '../services/employeeApi.js';
 import { getInitials } from '../constants/departments.js';
 
@@ -22,6 +23,7 @@ const NAV_ITEMS = [
   { key: 'leave', label: 'Leave & Time Off', icon: 'pi pi-calendar-times' },
   { key: 'attendance', label: 'Attendance & Shifts', icon: 'pi pi-map-marker' },
   { key: 'payroll', label: 'Payroll & Tax', icon: 'pi pi-wallet' },
+  { key: 'bank', label: 'Bank & Dependents', icon: 'pi pi-id-card' },
   { key: 'expenses', label: 'Travel & Expenses', icon: 'pi pi-receipt' },
   { key: 'performance', label: 'Performance & OKRs', icon: 'pi pi-chart-line' },
   { key: 'lms', label: 'Learning & Compliance', icon: 'pi pi-graduation-cap' },
@@ -181,6 +183,16 @@ export default function EmployeeWorkspacePage({
           <PayrollModule
             employee={workspaceData.employee}
             payslips={workspaceData.payslips}
+            toast={toast}
+            onRefresh={loadWorkspace}
+            onOpenBank={() => setActiveTab('bank')}
+          />
+        );
+      case 'bank':
+        return (
+          <BankDependentsModule
+            employee={workspaceData.employee}
+            dependents={workspaceData.dependents}
             toast={toast}
             onRefresh={loadWorkspace}
           />

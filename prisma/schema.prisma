@@ -25,6 +25,10 @@ model Employee {
   phone               String?
   managerName         String?   @default("VP of Operations")
   shiftName           String?   @default("General Shift (09:30 AM - 06:30 PM)")
+  bankName            String?
+  bankAccountNumber   String?
+  bankIfsc            String?
+  bankAccountHolder   String?
   annualLeaveBalance  Float     @default(14)
   sickLeaveBalance    Float     @default(8)
   casualLeaveBalance  Float     @default(6)
@@ -174,6 +178,20 @@ model SupportTicket {
   assignedTeam String
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  @@index([employeeId])
+}
+
+model Dependent {
+  id                 String    @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId         String    @db.ObjectId
+  name               String
+  relationship       String    // Spouse | Child | Father | Mother | Sibling | Other
+  dateOfBirth        DateTime?
+  phone              String?
+  coveredInInsurance Boolean   @default(true)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
   @@index([employeeId])
 }

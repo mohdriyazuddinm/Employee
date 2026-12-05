@@ -88,6 +88,7 @@ export default function AdminHrmsConsole({
   const recognitions = hrmsData?.recognitions || [];
   const surveys = hrmsData?.surveys || [];
   const tickets = hrmsData?.tickets || [];
+  const dependents = hrmsData?.dependents || [];
   const summary = hrmsData?.summary || {};
 
   const runAction = async (id, fn, successMessage) => {
@@ -665,6 +666,105 @@ export default function AdminHrmsConsole({
               </DataTable>
             </div>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // SECTION: BANK DETAILS & DEPENDENTS (ALL EMPLOYEES)
+  // ------------------------------------------------------------------
+  if (activeSection === 'bank') {
+    const bankEmployees =
+      selectedEmployeeFilter && selectedEmployeeFilter !== 'ALL'
+        ? employees.filter((e) => e.id === selectedEmployeeFilter)
+        : employees;
+    const configuredCount = bankEmployees.filter((e) => Boolean(e.bankAccountNumber)).length;
+
+    return (
+      <div className="flex flex-column gap-4 animate-fade-up">
+        <div className="hrms-page-banner">
+          <div className="flex align-items-center gap-3">
+            <div className="hrms-banner-icon"><i className="pi pi-id-card text-xl" /></div>
+            <div>
+              <h2 className="m-0 text-2xl font-black text-900">All Employee Bank Details &amp; Dependents</h2>
+              <p className="m-0 text-xs text-600 mt-1">Verify salary direct-deposit accounts (Account No, Bank Name, IFSC) &amp; registered family dependents</p>
+            </div>
+          </div>
+          <Tag value={`${configuredCount}/${bankEmployees.length} Bank Configured`} severity="success" />
+        </div>
+
+        <div className="grid">
+          <div className="col-12 md:col-6">
+            <div className="hrms-kpi-card flex align-items-center justify-content-between">
+              <div>
+                <span className="text-xs font-bold uppercase text-600">Bank Accounts Configured</span>
+                <div className="text-3xl font-black theme-soft-text mt-2">{configuredCount} / {bankEmployees.length}</div>
+                <span className="text-xs text-500 mt-1 block">Ready for payroll NEFT / IMPS payout</span>
+              </div>
+              <div className="w-3rem h-3rem border-round-xl flex align-items-center justify-content-center theme-soft-pill"><i className="pi pi-building text-xl font-bold" /></div>
+            </div>
+          </div>
+          <div className="col-12 md:col-6">
+            <div className="hrms-kpi-card flex align-items-center justify-content-between">
+              <div>
+                <span className="text-xs font-bold uppercase text-600">Registered Family Dependents</span>
+                <div className="text-3xl font-black text-900 mt-2">{dependents.length}</div>
+                <span className="text-xs text-500 mt-1 block">{dependents.filter((d) => d.coveredInInsurance).length} covered in group insurance</span>
+              </div>
+              <div className="w-3rem h-3rem border-round-xl flex align-items-center justify-content-center theme-soft-pill"><i className="pi pi-users text-xl font-bold" /></div>
+            </div>
+          </div>
+        </div>
+
+        <div className="hrms-card p-4">
+          <TabView>
+            <TabPanel header={`Bank Accounts (${bankEmployees.length})`} leftIcon="pi pi-credit-card mr-2">
+              <DataTable value={bankEmployees} loading={loading} paginator={bankEmployees.length > 8} rows={8} stripedRows responsiveLayout="scroll">
+                <Column
+                  header="Employee"
+                  body={(e) => (
+                    <EmployeeCell
+                      row={{
+                        employeeName: e.name,
+                        employeeDepartment: e.department,
+                        employeeUserId: e.userId,
+                        employeePhotoUrl: e.photoUrl
+                      }}
+                    />
+                  )}
+                />
+                <Column field="bankAccountHolder" header="Account Holder" body={(e) => <span>{e.bankAccountHolder || e.name}</span>} />
+                <Column field="bankName" header="Bank Name" body={(e) => <strong>{e.bankName || '—'}</strong>} />
+                <Column field="bankAccountNumber" header="Account Number" body={(e) => <span className="font-mono white-space-nowrap">{e.bankAccountNumber || '—'}</span>} />
+                <Column field="bankIfsc" header="IFSC Code" body={(e) => <Tag value={e.bankIfsc || 'Not Set'} severity={e.bankIfsc ? 'info' : 'warning'} />} />
+                <Column
+                  header="Status"
+                  body={(e) => (
+                    <Tag
+                      value={e.bankAccountNumber && e.bankIfsc ? 'Verified' : 'Pending'}
+                      severity={e.bankAccountNumber && e.bankIfsc ? 'success' : 'warning'}
+                    />
+                  )}
+                />
+              </DataTable>
+            </TabPanel>
+
+            <TabPanel header={`Family Dependents (${dependents.length})`} leftIcon="pi pi-heart mr-2">
+              <DataTable value={dependents} loading={loading} paginator={dependents.length > 8} rows={8} stripedRows responsiveLayout="scroll" emptyMessage="No dependents registered yet.">
+                <Column header="Employee" body={(r) => <EmployeeCell row={r} />} />
+                <Column field="name" header="Dependent Name" body={(r) => <strong className="text-900">{r.name}</strong>} />
+                <Column field="relationship" header="Relationship" body={(r) => <Tag value={r.relationship} severity="info" />} />
+                <Column field="dateOfBirth" header="Date of Birth" body={(r) => <span className="white-space-nowrap">{r.dateOfBirth ? formatJoiningDate(r.dateOfBirth) : '—'}</span>} />
+                <Column field="phone" header="Contact" body={(r) => <span className="white-space-nowrap">{r.phone || '—'}</span>} />
+                <Column
+                  field="coveredInInsurance"
+                  header="Insurance"
+                  body={(r) => <Tag value={r.coveredInInsurance ? 'Covered' : 'Not Covered'} severity={r.coveredInInsurance ? 'success' : 'warning'} />}
+                />
+              </DataTable>
+            </TabPanel>
+          </TabView>
         </div>
       </div>
     );

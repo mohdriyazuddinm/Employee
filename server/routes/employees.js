@@ -10,6 +10,7 @@ import {
   hashPassword,
   generateFallbackUserId,
   sanitizeEmployee,
+  sanitizeDirectoryEmployee,
   signSessionToken
 } from '../lib/password.js';
 
@@ -60,7 +61,7 @@ router.get('/', async (req, res) => {
       orderBy: { createdAt: 'desc' }
     });
 
-    res.json({ success: true, data: employees.map(sanitizeEmployee) });
+    res.json({ success: true, data: employees.map(sanitizeDirectoryEmployee) });
   } catch (err) {
     console.error('[GET /api/employees]', err);
     res.status(500).json({ success: false, message: formatDbErrorMessage(err, 'Failed to fetch employees') });

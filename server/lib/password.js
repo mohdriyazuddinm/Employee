@@ -51,6 +51,19 @@ export function sanitizeEmployee(employee) {
   };
 }
 
+export function sanitizeDirectoryEmployee(employee) {
+  const clean = sanitizeEmployee(employee);
+  if (!clean) return null;
+  const {
+    bankName,
+    bankAccountNumber,
+    bankIfsc,
+    bankAccountHolder,
+    ...publicFields
+  } = clean;
+  return publicFields;
+}
+
 const SESSION_SECRET = () =>
   process.env.OTP_SECRET || process.env.AUTH_SECRET || 'employee_portal_session_secret_2026';
 

@@ -312,6 +312,26 @@ export function updateSupportTicket(id, payload) {
   });
 }
 
+export function updateBankDetails(payload) {
+  return hrmsFetch('/bank-details', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function addDependent(payload) {
+  return hrmsFetch('/dependents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function deleteDependent(id) {
+  return hrmsFetch(`/dependents/${id}`, { method: 'DELETE' });
+}
+
 // =========================================================================
 // ADMIN COMMAND CENTER HRMS APIs (ALL-EMPLOYEE DATA & APPROVALS)
 // =========================================================================
