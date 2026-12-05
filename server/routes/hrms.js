@@ -69,7 +69,10 @@ async function requireEmployeeAuth(req, res, next) {
       return res.status(401).json({ success: false, message: 'Please sign in to access your employee portal.' });
     }
 
-    const employee = await prisma.employee.findUnique({ where: { id: decoded.id } });
+    const employee = await prisma.employee.findUnique({
+      where: { id: decoded.id },
+      select: EMPLOYEE_SUMMARY_SELECT
+    });
     if (!employee) {
       return res.status(401).json({ success: false, message: 'Employee account not found.' });
     }
@@ -91,7 +94,6 @@ router.get('/workspace', async (req, res) => {
     const employeeId = req.employee.id;
 
     const [
-      freshEmployee,
       leaves,
       attendance,
       payslips,
@@ -104,7 +106,6 @@ router.get('/workspace', async (req, res) => {
       dependents,
       allEmployees
     ] = await Promise.all([
-      prisma.employee.findUnique({ where: { id: employeeId }, select: EMPLOYEE_SUMMARY_SELECT }),
       prisma.leaveRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.attendanceLog.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.payslip.findMany({ where: { employeeId }, orderBy: [{ year: 'desc' }, { monthNumber: 'desc' }] }),
@@ -127,7 +128,7 @@ router.get('/workspace', async (req, res) => {
     res.json({
       success: true,
       data: {
-        employee: sanitizeEmployee(freshEmployee),
+        employee: sanitizeEmployee(req.employee),
         holidays: HOLIDAY_CALENDAR,
         shifts: SHIFT_SCHEDULES,
         officeCoords: OFFICE_COORDS,
@@ -340,15 +341,17 @@ router.patch('/payroll/regime', async (req, res) => {
     }
 
     const payslips = await prisma.payslip.findMany({ where: { employeeId: req.employee.id } });
-    for (const p of payslips) {
-      const tds = taxRegime === 'Old Regime' ? Math.round(p.tds * 1.12) : Math.round((p.basicSalary + p.hra) * 0.085);
-      const gross = p.basicSalary + p.hra + p.specialAllowance + p.bonus;
-      const netPay = gross - (p.pfDeduction + p.professionalTax + tds);
-      await prisma.payslip.update({
-        where: { id: p.id },
-        data: { taxRegime, tds, netPay }
-      });
-    }
+    await Promise.all(
+      payslips.map((p) => {
+        const tds = taxRegime === 'Old Regime' ? Math.round(p.tds * 1.12) : Math.round((p.basicSalary + p.hra) * 0.085);
+        const gross = p.basicSalary + p.hra + p.specialAllowance + p.bonus;
+        const netPay = gross - (p.pfDeduction + p.professionalTax + tds);
+        return prisma.payslip.update({
+          where: { id: p.id },
+          data: { taxRegime, tds, netPay }
+        });
+      })
+    );
 
     const updated = await prisma.payslip.findMany({
       where: { employeeId: req.employee.id },

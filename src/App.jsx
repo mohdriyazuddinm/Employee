@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { Toast } from 'primereact/toast';
 import { ConfirmDialog, confirmDialog } from 'primereact/confirmdialog';
+import { ProgressSpinner } from 'primereact/progressspinner';
 import EmployeeFormDialog from './components/EmployeeFormDialog.jsx';
 import OnboardingLandingPage from './components/OnboardingLandingPage.jsx';
-import AdminDashboardPage from './components/AdminDashboardPage.jsx';
 import AdminLoginDialog from './components/AdminLoginDialog.jsx';
-import EmployeeWorkspacePage from './components/EmployeeWorkspacePage.jsx';
+
+const AdminDashboardPage = lazy(() => import('./components/AdminDashboardPage.jsx'));
+const EmployeeWorkspacePage = lazy(() => import('./components/EmployeeWorkspacePage.jsx'));
 import {
   DEFAULT_THEME_KEY,
   THEME_STORAGE_KEY,
@@ -124,11 +126,12 @@ export default function App() {
 
   useEffect(() => {
     if (pageView !== 'admin') return undefined;
+    const delay = searchTerm.trim() ? 220 : 0;
     const timer = setTimeout(() => {
       loadEmployees();
-    }, 250);
+    }, delay);
     return () => clearTimeout(timer);
-  }, [loadEmployees, pageView]);
+  }, [loadEmployees, pageView, searchTerm]);
 
   const handleEmployeeAuthenticated = (emp) => {
     setAuthenticatedEmployee(emp);
@@ -264,32 +267,36 @@ export default function App() {
       <ConfirmDialog />
 
       {pageView === 'admin' && isAdminAuthenticated ? (
-        <AdminDashboardPage
-          employees={employees}
-          loading={loading}
-          toast={toast}
-          searchTerm={searchTerm}
-          setSearchTerm={setSearchTerm}
-          selectedDepartment={selectedDepartment}
-          setSelectedDepartment={setSelectedDepartment}
-          onRefresh={loadEmployees}
-          onOpenCreate={handleOpenCreate}
-          onEdit={handleOpenEdit}
-          onDelete={handleDeleteRequest}
-          onNavigateToOnboarding={() => setPageView(authenticatedEmployee ? 'workspace' : 'onboarding')}
-          onLogout={handleAdminLogout}
-          themeKey={themeKey}
-          onChangeTheme={handleChangeTheme}
-        />
+        <Suspense fallback={<div className="min-h-screen flex align-items-center justify-content-center"><ProgressSpinner style={{ width: '44px', height: '44px' }} strokeWidth="4" /></div>}>
+          <AdminDashboardPage
+            employees={employees}
+            loading={loading}
+            toast={toast}
+            searchTerm={searchTerm}
+            setSearchTerm={setSearchTerm}
+            selectedDepartment={selectedDepartment}
+            setSelectedDepartment={setSelectedDepartment}
+            onRefresh={loadEmployees}
+            onOpenCreate={handleOpenCreate}
+            onEdit={handleOpenEdit}
+            onDelete={handleDeleteRequest}
+            onNavigateToOnboarding={() => setPageView(authenticatedEmployee ? 'workspace' : 'onboarding')}
+            onLogout={handleAdminLogout}
+            themeKey={themeKey}
+            onChangeTheme={handleChangeTheme}
+          />
+        </Suspense>
       ) : pageView === 'workspace' && authenticatedEmployee ? (
-        <EmployeeWorkspacePage
-          employee={authenticatedEmployee}
-          toast={toast}
-          onLogout={handleEmployeeLogout}
-          onOpenAdminPortal={handleRequestAdminPortal}
-          themeKey={themeKey}
-          onChangeTheme={handleChangeTheme}
-        />
+        <Suspense fallback={<div className="min-h-screen flex align-items-center justify-content-center"><ProgressSpinner style={{ width: '44px', height: '44px' }} strokeWidth="4" /></div>}>
+          <EmployeeWorkspacePage
+            employee={authenticatedEmployee}
+            toast={toast}
+            onLogout={handleEmployeeLogout}
+            onOpenAdminPortal={handleRequestAdminPortal}
+            themeKey={themeKey}
+            onChangeTheme={handleChangeTheme}
+          />
+        </Suspense>
       ) : (
         <OnboardingLandingPage
           toast={toast}

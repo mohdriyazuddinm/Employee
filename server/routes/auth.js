@@ -14,6 +14,7 @@ import {
   verifyPassword,
   hashResetToken,
   sanitizeEmployee,
+  EMPLOYEE_SUMMARY_SELECT,
   signSessionToken,
   verifySessionToken,
   verifyAdminToken
@@ -182,6 +183,10 @@ router.post('/employee-login', async (req, res) => {
           { userId: normalizeUserId(cleanId) },
           { email: normalizeEmail(cleanId) }
         ]
+      },
+      select: {
+        ...EMPLOYEE_SUMMARY_SELECT,
+        passwordHash: true
       }
     });
 
@@ -239,7 +244,8 @@ router.post('/employee-verify', async (req, res) => {
     }
 
     const employee = await prisma.employee.findUnique({
-      where: { id: decoded.id }
+      where: { id: decoded.id },
+      select: EMPLOYEE_SUMMARY_SELECT
     });
     if (!employee) {
       return res.status(401).json({ success: false, message: 'Employee account not found.' });

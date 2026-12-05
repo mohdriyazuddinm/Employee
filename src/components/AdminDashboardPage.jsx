@@ -64,7 +64,7 @@ export default function AdminDashboardPage({
     setHrmsLoading(true);
     setHrmsError('');
     try {
-      const res = await fetchAdminHrmsOverview(selectedEmployeeFilter);
+      const res = await fetchAdminHrmsOverview('ALL');
       setHrmsData(res.data);
     } catch (err) {
       const msg = err.message || 'Unable to load organization-wide HRMS data.';
@@ -78,7 +78,63 @@ export default function AdminDashboardPage({
     } finally {
       setHrmsLoading(false);
     }
-  }, [selectedEmployeeFilter, toast]);
+  }, [toast]);
+
+  // Instant 0ms client-side scoping whenever Admin switches employee filter
+  const scopedHrmsData = useMemo(() => {
+    if (!hrmsData || !selectedEmployeeFilter || selectedEmployeeFilter === 'ALL') {
+      return hrmsData;
+    }
+
+    const byEmp = (arr = []) => arr.filter((r) => r.employeeId === selectedEmployeeFilter);
+    const leaves = byEmp(hrmsData.leaves);
+    const attendance = byEmp(hrmsData.attendance);
+    const payslips = byEmp(hrmsData.payslips);
+    const expenses = byEmp(hrmsData.expenses);
+    const okrs = byEmp(hrmsData.okrs);
+    const courses = byEmp(hrmsData.courses);
+    const recognitions = byEmp(hrmsData.recognitions);
+    const surveys = byEmp(hrmsData.surveys);
+    const tickets = byEmp(hrmsData.tickets);
+    const dependents = byEmp(hrmsData.dependents);
+
+    const avgOkrProgress = okrs.length
+      ? Math.round(okrs.reduce((s, o) => s + (o.progress || 0), 0) / okrs.length)
+      : 0;
+    const mandatoryCourses = courses.filter((c) => c.mandatory);
+    const complianceCompletionPct = mandatoryCourses.length
+      ? Math.round((mandatoryCourses.filter((c) => c.status === 'Completed').length / mandatoryCourses.length) * 100)
+      : 100;
+    const matchedEmp = (hrmsData.employees || []).filter((e) => e.id === selectedEmployeeFilter);
+
+    return {
+      ...hrmsData,
+      leaves,
+      attendance,
+      payslips,
+      expenses,
+      okrs,
+      courses,
+      recognitions,
+      surveys,
+      tickets,
+      dependents,
+      summary: {
+        totalEmployees: matchedEmp.length,
+        pendingLeaves: leaves.filter((l) => l.status === 'Pending').length,
+        pendingRegularizations: attendance.filter((a) => a.regularizationStatus === 'Pending').length,
+        pendingExpenses: expenses.filter((e) => e.status === 'Pending').length,
+        flaggedExpenses: expenses.filter((e) => e.policyCheckStatus === 'Flagged').length,
+        openTickets: tickets.filter((t) => t.status !== 'Resolved').length,
+        totalExpenseAmount: expenses.reduce((s, e) => s + (e.amount || 0), 0),
+        totalNetPayroll: payslips.reduce((s, p) => s + (p.netPay || 0), 0),
+        avgOkrProgress,
+        complianceCompletionPct,
+        bankConfiguredCount: matchedEmp.filter((e) => Boolean(e.bankAccountNumber)).length,
+        dependentsCount: dependents.length
+      }
+    };
+  }, [hrmsData, selectedEmployeeFilter]);
 
   useEffect(() => {
     loadHrmsOverview();
@@ -475,8 +531,8 @@ export default function AdminDashboardPage({
             ) : (
               <AdminHrmsConsole
                 activeSection={activeSection}
-                hrmsData={hrmsData}
-                loading={hrmsLoading}
+                hrmsData={scopedHrmsData}
+                loading={hrmsLoading && !hrmsData}
                 error={hrmsError}
                 toast={toast}
                 onReloadHrms={loadHrmsOverview}
