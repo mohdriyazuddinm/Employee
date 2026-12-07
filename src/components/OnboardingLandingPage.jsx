@@ -15,10 +15,10 @@ import {
   formatJoiningDate
 } from '../constants/departments.js';
 import {
-  sendEmailOtp,
-  verifyEmailOtp,
   createEmployee,
   employeeLogin,
+  activateEmployeeOtp,
+  resendActivationOtp,
   forgotPassword,
   verifyResetToken,
   resetPassword
@@ -27,9 +27,9 @@ import {
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 
 const STEP_ITEMS = [
-  { label: 'Details & ID' },
+  { label: 'Register Account' },
   { label: 'Verify OTP' },
-  { label: 'Finish Setup' }
+  { label: 'Active Status' }
 ];
 
 export default function OnboardingLandingPage({
@@ -100,10 +100,12 @@ export default function OnboardingLandingPage({
   const otp5Ref = useRef(null);
   const otpRefs = [otp0Ref, otp1Ref, otp2Ref, otp3Ref, otp4Ref, otp5Ref];
 
-  // Sign-Up Submission State
+  // Sign-Up Submission & Activation State
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [registeredEmployee, setRegisteredEmployee] = useState(null);
   const [completedSignup, setCompletedSignup] = useState(null);
+  const [pendingLoginActivation, setPendingLoginActivation] = useState(null);
 
   // Validate resetToken when present in URL
   useEffect(() => {
@@ -145,12 +147,13 @@ export default function OnboardingLandingPage({
     };
   }, [previewUrl]);
 
-  const activeStepIndex = isEmailVerified ? 2 : otpSent ? 1 : 0;
+  const activeStepIndex = completedSignup ? 2 : registeredEmployee ? 1 : 0;
 
   // --- EXISTING EMPLOYEE LOGIN ---
   const handleEmployeeLoginSubmit = async (e) => {
     e.preventDefault();
     setLoginError('');
+    setPendingLoginActivation(null);
 
     if (!loginIdentifier.trim() || !loginPassword) {
       setLoginError('Please enter your User ID (or Email) and Password.');
@@ -187,8 +190,54 @@ export default function OnboardingLandingPage({
       onEmployeeAuthenticated?.(res.employee);
     } catch (err) {
       setLoginError(err.message || 'Sign-in failed. Please check your credentials.');
+      if (err.data?.needsOtpActivation && err.data?.email) {
+        setPendingLoginActivation({
+          email: err.data.email,
+          name: err.data.name || 'Employee'
+        });
+      }
     } finally {
       setLoginLoading(false);
+    }
+  };
+
+  const handleStartPendingActivation = async (identifierOverride) => {
+    const targetId = identifierOverride || pendingLoginActivation?.email || loginIdentifier.trim();
+    if (!targetId) return;
+    setSendingOtp(true);
+    setFormError('');
+    setOtpError('');
+    try {
+      const res = await resendActivationOtp({ identifier: targetId });
+      setRegisteredEmployee({
+        name: pendingLoginActivation?.name || 'Employee',
+        email: res.email,
+        status: 'Registered',
+        userId: loginIdentifier.trim()
+      });
+      setOtpChallenge(res.otpChallenge);
+      setVerifiedTargetEmail(res.email);
+      setOtpDigits(['', '', '', '', '', '']);
+      setOtpSent(true);
+      setResendCooldown(60);
+      setPendingLoginActivation(null);
+      setAuthMode('signup');
+      toast.current?.show({
+        severity: 'info',
+        summary: 'Activation OTP Sent',
+        detail: res.message,
+        life: 5000
+      });
+      setTimeout(() => otp0Ref.current?.focus(), 150);
+    } catch (err) {
+      toast.current?.show({
+        severity: 'error',
+        summary: 'OTP Failed',
+        detail: err.message,
+        life: 4500
+      });
+    } finally {
+      setSendingOtp(false);
     }
   };
 
@@ -270,40 +319,25 @@ export default function OnboardingLandingPage({
     setUserId(`${cleanBase || 'emp'}${num}`);
   };
 
-  const handleSendOtp = async () => {
-    setFormError('');
+  const handleResendActivationOtp = async () => {
+    const targetEmail = registeredEmployee?.email || verifiedTargetEmail || email.trim().toLowerCase();
+    if (!targetEmail) return;
     setOtpError('');
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setFormError('Please enter a valid email address before requesting an OTP.');
-      return;
-    }
-
     setSendingOtp(true);
     try {
-      const res = await sendEmailOtp({ email: cleanEmail, name: name.trim() });
+      const res = await resendActivationOtp({ identifier: targetEmail });
       setOtpChallenge(res.otpChallenge);
-      setVerifiedTargetEmail(cleanEmail);
       setOtpDigits(['', '', '', '', '', '']);
-      setOtpSent(true);
       setResendCooldown(60);
       toast.current?.show({
         severity: 'info',
-        summary: 'OTP Sent to Inbox',
+        summary: 'Activation OTP Resent',
         detail: res.message,
         life: 5000
       });
-      setTimeout(() => {
-        otp0Ref.current?.focus();
-      }, 150);
+      setTimeout(() => otp0Ref.current?.focus(), 150);
     } catch (err) {
-      setFormError(err.message || 'Could not send verification email.');
-      toast.current?.show({
-        severity: 'error',
-        summary: 'OTP Dispatch Failed',
-        detail: err.message,
-        life: 5000
-      });
+      setOtpError(err.message || 'Could not resend OTP.');
     } finally {
       setSendingOtp(false);
     }
@@ -372,38 +406,48 @@ export default function OnboardingLandingPage({
 
     const cleanOtp = otpDigits.join('').replace(/\D/g, '').trim();
     if (!cleanOtp || cleanOtp.length !== 6) {
-      setOtpError('Please enter the full 6-digit verification code.');
+      setOtpError('Please enter the full 6-digit activation code.');
       return;
     }
 
-    const targetEmail = verifiedTargetEmail || email.trim().toLowerCase();
+    const targetEmail = registeredEmployee?.email || verifiedTargetEmail || email.trim().toLowerCase();
     if (!targetEmail) {
-      setOtpError('Please enter your email address first.');
+      setOtpError('Registration email missing. Please register again.');
       return;
     }
 
     setVerifyingOtp(true);
     try {
-      const res = await verifyEmailOtp({
+      const res = await activateEmployeeOtp({
         email: targetEmail,
         otp: cleanOtp,
         otpChallenge
       });
-      setEmailVerificationToken(res.emailVerificationToken);
+
+      if (res.employeeToken) {
+        sessionStorage.setItem('employee_token', res.employeeToken);
+      }
+
       setIsEmailVerified(true);
+      setRegisteredEmployee(null);
+      setCompletedSignup({
+        employee: res.employee,
+        token: res.employeeToken
+      });
       setOtpError('');
+      onOnboardingComplete?.();
       toast.current?.show({
         severity: 'success',
-        summary: 'Email Verified',
-        detail: 'Email verified! Complete your User ID, joining date, and photo to finish sign-up.',
-        life: 4000
+        summary: 'Account Active!',
+        detail: res.message || 'Status updated from Registered to Active.',
+        life: 5000
       });
     } catch (err) {
       const msg = err.message || 'Invalid or expired OTP code.';
       setOtpError(msg);
       toast.current?.show({
         severity: 'error',
-        summary: 'Verification Failed',
+        summary: 'Activation Failed',
         detail: msg,
         life: 5000
       });
@@ -421,6 +465,7 @@ export default function OnboardingLandingPage({
     setOtpDigits(['', '', '', '', '', '']);
     setOtpError('');
     setResendCooldown(0);
+    setRegisteredEmployee(null);
   };
 
   const handleFileSelect = (event) => {
@@ -461,8 +506,9 @@ export default function OnboardingLandingPage({
       setFormError('Please create a password with at least 6 characters.');
       return;
     }
-    if (!isEmailVerified || !emailVerificationToken) {
-      setFormError('Please verify your email address with the 6-digit OTP first.');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFormError('Please enter a valid email address.');
       return;
     }
     if (!dateOfJoining) {
@@ -474,26 +520,28 @@ export default function OnboardingLandingPage({
     try {
       const result = await createEmployee({
         name: name.trim(),
-        email: email.trim().toLowerCase(),
+        email: cleanEmail,
         userId: cleanUid,
         password: signupPassword,
         designation: designation.trim(),
         department: '',
         dateOfJoining,
         photoFile,
-        onboardingMode: true,
-        emailVerificationToken
+        onboardingMode: true
       });
 
-      if (result.employeeToken) {
-        sessionStorage.setItem('employee_token', result.employeeToken);
-      }
+      setRegisteredEmployee(result.data);
+      setOtpChallenge(result.otpChallenge);
+      setVerifiedTargetEmail(result.data.email);
+      setOtpDigits(['', '', '', '', '', '']);
+      setOtpSent(true);
+      setResendCooldown(60);
 
       toast.current?.show({
-        severity: 'success',
-        summary: 'Account Created!',
-        detail: `Welcome ${result.data.name}! Your User ID "${result.data.userId}" is active.`,
-        life: 5000
+        severity: 'info',
+        summary: 'Registered — Verify OTP',
+        detail: result.message,
+        life: 5500
       });
 
       if (Array.isArray(result.warnings) && result.warnings.length > 0) {
@@ -507,16 +555,13 @@ export default function OnboardingLandingPage({
         });
       }
 
-      setCompletedSignup({
-        employee: result.data,
-        token: result.employeeToken
-      });
       onOnboardingComplete?.();
+      setTimeout(() => otp0Ref.current?.focus(), 180);
     } catch (err) {
-      setFormError(err.message || 'Onboarding submission failed.');
+      setFormError(err.message || 'Registration failed.');
       toast.current?.show({
         severity: 'error',
-        summary: 'Sign-Up Error',
+        summary: 'Registration Error',
         detail: err.message,
         life: 5000
       });
@@ -624,7 +669,20 @@ export default function OnboardingLandingPage({
                   </div>
 
                   {loginError && (
-                    <Message severity="error" text={loginError} className="w-full text-xs" />
+                    <div className="flex flex-column gap-2">
+                      <Message severity="error" text={loginError} className="w-full text-xs" />
+                      {pendingLoginActivation && (
+                        <Button
+                          type="button"
+                          label={`Verify OTP & Activate (${pendingLoginActivation.email})`}
+                          icon="pi pi-shield"
+                          size="small"
+                          loading={sendingOtp}
+                          className="btn-verify-otp w-full"
+                          onClick={() => handleStartPendingActivation(pendingLoginActivation.email)}
+                        />
+                      )}
+                    </div>
                   )}
 
                   <form onSubmit={handleEmployeeLoginSubmit} className="flex flex-column gap-3">
@@ -944,10 +1002,10 @@ export default function OnboardingLandingPage({
                     <i className="pi pi-check text-3xl font-bold" />
                   </div>
                   <h2 className="m-0 text-2xl font-black text-900">
-                    Registration Complete!
+                    Account Activated!
                   </h2>
                   <p className="m-0 text-sm text-600" style={{ maxWidth: '420px' }}>
-                    Welcome aboard, <strong>{completedSignup.employee.name}</strong>. Your verified account and login credentials are active.
+                    Welcome aboard, <strong>{completedSignup.employee.name}</strong>. Your status is now <strong>Active</strong> and your workspace is ready.
                   </p>
 
                   {/* Summary Profile Badge */}
@@ -983,6 +1041,10 @@ export default function OnboardingLandingPage({
                         <strong className="theme-soft-text">@{completedSignup.employee.userId}</strong>
                       </div>
                       <div className="col-6">
+                        <span className="text-600 block mb-1">Account Status</span>
+                        <Tag value={completedSignup.employee.status || 'Active'} severity="success" />
+                      </div>
+                      <div className="col-6 mt-2">
                         <span className="text-600 block mb-1">Department</span>
                         <strong className="theme-soft-text">{completedSignup.employee.department}</strong>
                       </div>
@@ -1036,18 +1098,19 @@ export default function OnboardingLandingPage({
                   <div className="flex flex-wrap align-items-center justify-content-between gap-2">
                     <div>
                       <h2 className="m-0 text-2xl font-black text-900 tracking-tight">
-                        New Employee Sign-Up
+                        {registeredEmployee ? 'Verify OTP to Activate' : 'New Employee Sign-Up'}
                       </h2>
                       <p className="m-0 text-xs text-600 mt-1">
-                        Verify your email with OTP &amp; create your User ID &amp; Password
+                        {registeredEmployee
+                          ? 'Your account is Registered — enter the 6-digit OTP to switch status to Active'
+                          : 'Step 1: Register your profile, then verify your email OTP to become Active'}
                       </p>
                     </div>
-                    {isEmailVerified && (
+                    {registeredEmployee && (
                       <Tag
-                        value="Email Verified"
-                        icon="pi pi-check-circle"
-                        className="verified-pulse font-bold theme-soft-pill"
-                        rounded
+                        value={`Status: ${registeredEmployee.status || 'Registered'}`}
+                        severity="warning"
+                        icon="pi pi-clock"
                       />
                     )}
                   </div>
@@ -1064,318 +1127,309 @@ export default function OnboardingLandingPage({
                     <Message severity="error" text={formError} className="w-full text-xs" />
                   )}
 
-                  <form onSubmit={handleSignupSubmit} className="flex flex-column gap-3">
-                    {/* Full Name & Designation */}
-                    <div className="grid">
-                      <div className="col-12 md:col-6 flex flex-column gap-2">
-                        <label htmlFor="onboard-name" className="font-semibold text-xs text-800 flex align-items-center gap-2">
-                          <i className="pi pi-user theme-accent-text font-bold" />
-                          <span>Full Name</span>
-                          <span className="text-red-500">*</span>
-                        </label>
-                        <InputText
-                          id="onboard-name"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                          placeholder="e.g. Tariq Rahman"
-                          required
-                          className="w-full custom-input"
-                        />
+                  {registeredEmployee ? (
+                    <div className="flex flex-column gap-3 animate-fade-up">
+                      {/* Registered Status Summary Card */}
+                      <div
+                        className="p-3 border-round-xl border-1 theme-card-border flex flex-wrap align-items-center justify-content-between gap-2"
+                        style={{ background: 'var(--theme-soft-bg)' }}
+                      >
+                        <div>
+                          <div className="font-bold text-sm text-900">{registeredEmployee.name}</div>
+                          <div className="text-xs text-700">
+                            @{registeredEmployee.userId} &bull; {registeredEmployee.email}
+                          </div>
+                        </div>
+                        <div className="flex align-items-center gap-2 text-xs font-bold">
+                          <Tag value="Registered" severity="warning" />
+                          <i className="pi pi-arrow-right text-600" />
+                          <Tag value="Verify OTP -> Active" severity="info" />
+                        </div>
                       </div>
 
-                      <div className="col-12 md:col-6 flex flex-column gap-2">
-                        <label htmlFor="onboard-role" className="font-semibold text-xs text-800 flex align-items-center gap-2">
-                          <i className="pi pi-briefcase theme-accent-text font-bold" />
-                          <span>Designation / Role (Optional)</span>
-                        </label>
-                        <InputText
-                          id="onboard-role"
-                          value={designation}
-                          onChange={(e) => setDesignation(e.target.value)}
-                          placeholder="Assigned by Admin if blank"
-                          className="w-full custom-input"
-                        />
+                      {/* 6-Digit Activation OTP Drawer */}
+                      <div
+                        className="p-3 border-round-xl border-1 theme-card-border flex flex-column gap-3 shadow-2"
+                        style={{ background: '#ffffff' }}
+                      >
+                        <div className="flex align-items-center justify-content-between flex-wrap gap-2">
+                          <div className="text-xs text-700 flex align-items-center gap-2">
+                            <i className="pi pi-inbox theme-accent-text font-bold" />
+                            <span>
+                              Enter 6-digit activation code sent to <strong>{registeredEmployee.email}</strong>:
+                            </span>
+                          </div>
+                          <span className="text-xs font-semibold theme-soft-text">(Paste or type code)</span>
+                        </div>
+
+                        <div className="flex flex-wrap align-items-center justify-content-between gap-3">
+                          <div className="flex align-items-center gap-2" onPaste={handleOtpPaste}>
+                            {otpDigits.map((digit, idx) => (
+                              <input
+                                key={idx}
+                                ref={otpRefs[idx]}
+                                type="text"
+                                inputMode="numeric"
+                                pattern="[0-9]*"
+                                maxLength={1}
+                                value={digit}
+                                onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                                onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                                className="text-center font-bold text-xl border-round-xl border-1 text-900 transition-all shadow-1"
+                                style={{
+                                  width: '2.65rem',
+                                  height: '3rem',
+                                  borderColor: digit ? 'var(--theme-primary)' : '#cbd5e1',
+                                  backgroundColor: digit ? 'var(--theme-soft-bg)' : '#ffffff',
+                                  color: 'var(--theme-soft-text)',
+                                  outline: 'none',
+                                  fontSize: '1.2rem'
+                                }}
+                              />
+                            ))}
+                          </div>
+
+                          <Button
+                            type="button"
+                            label="Verify OTP & Activate"
+                            icon="pi pi-check-circle"
+                            className="btn-verify-otp"
+                            loading={verifyingOtp}
+                            onClick={handleVerifyOtp}
+                          />
+                        </div>
+
+                        {otpError && (
+                          <div className="p-2 border-round-lg bg-red-50 border-1 border-red-200 text-red-700 text-xs font-semibold flex align-items-center gap-2 animate-fade-up">
+                            <i className="pi pi-exclamation-triangle text-sm flex-shrink-0" />
+                            <span>{otpError}</span>
+                          </div>
+                        )}
+
+                        <div className="text-xs text-500 flex align-items-center justify-content-between flex-wrap gap-2 pt-1 border-top-1 border-100">
+                          <span>Check spam/junk if not in inbox.</span>
+                          {resendCooldown > 0 ? (
+                            <span className="font-semibold">Resend available in {resendCooldown}s</span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={sendingOtp}
+                              onClick={handleResendActivationOtp}
+                              className="text-xs theme-soft-text font-bold bg-transparent border-none cursor-pointer hover:underline p-0"
+                            >
+                              {sendingOtp ? 'Sending...' : 'Resend Activation OTP'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex justify-content-between align-items-center text-xs pt-1">
+                        <button
+                          type="button"
+                          onClick={handleResetEmail}
+                          className="text-600 bg-transparent border-none cursor-pointer hover:underline p-0"
+                        >
+                          &larr; Register another account
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => switchMode('login')}
+                          className="theme-soft-text font-bold bg-transparent border-none cursor-pointer hover:underline p-0"
+                        >
+                          Go to Sign In
+                        </button>
                       </div>
                     </div>
-
-                    {/* Choose User ID & Password for Future Logins */}
-                    <div className="grid">
-                      <div className="col-12 md:col-6 flex flex-column gap-2">
-                        <div className="flex align-items-center justify-content-between">
-                          <label htmlFor="onboard-uid" className="font-semibold text-xs text-800 flex align-items-center gap-2">
-                            <i className="pi pi-id-card theme-accent-text font-bold" />
-                            <span>Create User ID</span>
+                  ) : (
+                    <form onSubmit={handleSignupSubmit} className="flex flex-column gap-3">
+                      {/* Full Name & Designation */}
+                      <div className="grid">
+                        <div className="col-12 md:col-6 flex flex-column gap-2">
+                          <label htmlFor="onboard-name" className="font-semibold text-xs text-800 flex align-items-center gap-2">
+                            <i className="pi pi-user theme-accent-text font-bold" />
+                            <span>Full Name</span>
                             <span className="text-red-500">*</span>
                           </label>
-                          <button
-                            type="button"
-                            onClick={handleSuggestUserId}
-                            className="text-xs font-bold theme-soft-text bg-transparent border-none cursor-pointer p-0 flex align-items-center gap-1 hover:underline"
-                          >
-                            <i className="pi pi-bolt text-xs" />
-                            <span>Suggest</span>
-                          </button>
+                          <InputText
+                            id="onboard-name"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="e.g. Tariq Rahman"
+                            required
+                            className="w-full custom-input"
+                          />
                         </div>
-                        <InputText
-                          id="onboard-uid"
-                          value={userId}
-                          onChange={(e) => setUserId(e.target.value)}
-                          placeholder="e.g. tariq.rahman"
-                          required
-                          className="w-full custom-input"
-                        />
+
+                        <div className="col-12 md:col-6 flex flex-column gap-2">
+                          <label htmlFor="onboard-role" className="font-semibold text-xs text-800 flex align-items-center gap-2">
+                            <i className="pi pi-briefcase theme-accent-text font-bold" />
+                            <span>Designation / Role (Optional)</span>
+                          </label>
+                          <InputText
+                            id="onboard-role"
+                            value={designation}
+                            onChange={(e) => setDesignation(e.target.value)}
+                            placeholder="Assigned by Admin if blank"
+                            className="w-full custom-input"
+                          />
+                        </div>
                       </div>
 
-                      <div className="col-12 md:col-6 flex flex-column gap-2">
-                        <label htmlFor="onboard-pass" className="font-semibold text-xs text-800 flex align-items-center gap-2">
-                          <i className="pi pi-lock theme-accent-text font-bold" />
-                          <span>Create Password</span>
-                          <span className="text-red-500">*</span>
-                        </label>
-                        <Password
-                          inputId="onboard-pass"
-                          value={signupPassword}
-                          onChange={(e) => setSignupPassword(e.target.value)}
-                          placeholder="Min 6 characters"
-                          toggleMask
-                          required
-                          inputClassName="custom-input"
-                        />
-                      </div>
-                    </div>
+                      {/* Choose User ID & Password for Future Logins */}
+                      <div className="grid">
+                        <div className="col-12 md:col-6 flex flex-column gap-2">
+                          <div className="flex align-items-center justify-content-between">
+                            <label htmlFor="onboard-uid" className="font-semibold text-xs text-800 flex align-items-center gap-2">
+                              <i className="pi pi-id-card theme-accent-text font-bold" />
+                              <span>Create User ID</span>
+                              <span className="text-red-500">*</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={handleSuggestUserId}
+                              className="text-xs font-bold theme-soft-text bg-transparent border-none cursor-pointer p-0 flex align-items-center gap-1 hover:underline"
+                            >
+                              <i className="pi pi-bolt text-xs" />
+                              <span>Suggest</span>
+                            </button>
+                          </div>
+                          <InputText
+                            id="onboard-uid"
+                            value={userId}
+                            onChange={(e) => setUserId(e.target.value)}
+                            placeholder="e.g. tariq.rahman"
+                            required
+                            className="w-full custom-input"
+                          />
+                        </div>
 
-                    {/* Email Verification Box */}
-                    <div
-                      className="p-3 border-round-xl flex flex-column gap-3"
-                      style={{
-                        backgroundColor: isEmailVerified ? 'var(--theme-soft-bg)' : '#f8fafc',
-                        border: isEmailVerified ? '1.5px solid var(--theme-primary)' : '1.5px solid #e2e8f0'
-                      }}
-                    >
-                      <div className="flex align-items-center justify-content-between gap-2">
-                        <label htmlFor="onboard-email" className="font-semibold text-xs text-900 flex align-items-center gap-2">
+                        <div className="col-12 md:col-6 flex flex-column gap-2">
+                          <label htmlFor="onboard-pass" className="font-semibold text-xs text-800 flex align-items-center gap-2">
+                            <i className="pi pi-lock theme-accent-text font-bold" />
+                            <span>Create Password</span>
+                            <span className="text-red-500">*</span>
+                          </label>
+                          <Password
+                            inputId="onboard-pass"
+                            value={signupPassword}
+                            onChange={(e) => setSignupPassword(e.target.value)}
+                            placeholder="Min 6 characters"
+                            toggleMask
+                            required
+                            inputClassName="custom-input"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Email Address Input (OTP sent right upon Registration) */}
+                      <div className="flex flex-column gap-2">
+                        <label htmlFor="onboard-email" className="font-semibold text-xs text-800 flex align-items-center gap-2">
                           <i className="pi pi-envelope theme-accent-text font-bold" />
                           <span>Work / Personal Email Address</span>
                           <span className="text-red-500">*</span>
                         </label>
-                        {isEmailVerified && (
-                          <Button
-                            type="button"
-                            label="Change Email"
-                            link
-                            size="small"
-                            className="p-0 text-xs font-semibold theme-soft-text"
-                            onClick={handleResetEmail}
-                          />
-                        )}
-                      </div>
-
-                      <div className="flex flex-column sm:flex-row gap-2">
                         <InputText
                           id="onboard-email"
                           type="email"
                           value={email}
-                          disabled={isEmailVerified}
-                          onChange={(e) => {
-                            setEmail(e.target.value);
-                            if (otpSent) setOtpSent(false);
-                          }}
+                          onChange={(e) => setEmail(e.target.value)}
                           placeholder="your.email@company.com"
                           required
-                          className="flex-1 custom-input"
-                        />
-                        {!isEmailVerified && (
-                          <Button
-                            type="button"
-                            label={
-                              resendCooldown > 0
-                                ? `Resend (${resendCooldown}s)`
-                                : otpSent
-                                ? 'Resend OTP'
-                                : 'Send Email OTP'
-                            }
-                            icon="pi pi-send"
-                            loading={sendingOtp}
-                            disabled={sendingOtp || resendCooldown > 0}
-                            className="btn-otp-action"
-                            onClick={handleSendOtp}
-                          />
-                        )}
-                      </div>
-
-                      {/* Interactive 6-Digit OTP Drawer */}
-                      {otpSent && !isEmailVerified && (
-                        <div
-                          className="p-3 border-round-xl border-1 theme-card-border flex flex-column gap-3 animate-fade-up shadow-2"
-                          style={{ background: '#ffffff' }}
-                        >
-                          <div className="flex align-items-center justify-content-between flex-wrap gap-2">
-                            <div className="text-xs text-700 flex align-items-center gap-2">
-                              <i className="pi pi-inbox theme-accent-text font-bold" />
-                              <span>
-                                Enter 6-digit code sent to <strong>{verifiedTargetEmail || email}</strong>:
-                              </span>
-                            </div>
-                            <span className="text-xs font-semibold theme-soft-text">
-                              (Paste or type code)
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap align-items-center justify-content-between gap-3">
-                            {/* 6 Digit Input Boxes */}
-                            <div className="flex align-items-center gap-2" onPaste={handleOtpPaste}>
-                              {otpDigits.map((digit, idx) => (
-                                <input
-                                  key={idx}
-                                  ref={otpRefs[idx]}
-                                  type="text"
-                                  inputMode="numeric"
-                                  pattern="[0-9]*"
-                                  maxLength={1}
-                                  value={digit}
-                                  onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
-                                  onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                                  className="text-center font-bold text-xl border-round-xl border-1 text-900 transition-all shadow-1"
-                                  style={{
-                                    width: '2.65rem',
-                                    height: '3rem',
-                                    borderColor: digit ? 'var(--theme-primary)' : '#cbd5e1',
-                                    backgroundColor: digit ? 'var(--theme-soft-bg)' : '#ffffff',
-                                    color: 'var(--theme-soft-text)',
-                                    outline: 'none',
-                                    fontSize: '1.2rem'
-                                  }}
-                                />
-                              ))}
-                            </div>
-
-                            {/* Verify OTP Button */}
-                            <Button
-                              type="button"
-                              label="Verify OTP"
-                              icon="pi pi-check-circle"
-                              className="btn-verify-otp"
-                              loading={verifyingOtp}
-                              onClick={handleVerifyOtp}
-                            />
-                          </div>
-
-                          {/* Direct Inline OTP Error Message */}
-                          {otpError && (
-                            <div className="p-2 border-round-lg bg-red-50 border-1 border-red-200 text-red-700 text-xs font-semibold flex align-items-center gap-2 animate-fade-up">
-                              <i className="pi pi-exclamation-triangle text-sm flex-shrink-0" />
-                              <span>{otpError}</span>
-                            </div>
-                          )}
-
-                          <div className="text-xs text-500 flex align-items-center justify-content-between flex-wrap gap-2 pt-1 border-top-1 border-100">
-                            <span>Didn&apos;t receive the email? Check your spam/junk folder.</span>
-                            {resendCooldown === 0 && (
-                              <button
-                                type="button"
-                                onClick={handleSendOtp}
-                                className="text-xs theme-soft-text font-bold bg-transparent border-none cursor-pointer hover:underline p-0"
-                              >
-                                Click here to resend code
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Joining Date (Department & Role assigned by Admin) */}
-                    <div className="grid">
-                      <div className="col-12 flex flex-column gap-2">
-                        <label htmlFor="onboard-doj" className="font-semibold text-xs text-800 flex align-items-center gap-2">
-                          <i className="pi pi-calendar theme-accent-text font-bold" />
-                          <span>Date of Joining</span>
-                          <span className="text-red-500">*</span>
-                        </label>
-                        <Calendar
-                          inputId="onboard-doj"
-                          value={dateOfJoining}
-                          onChange={(e) => setDateOfJoining(e.value)}
-                          showIcon
-                          dateFormat="M dd, yy"
-                          className="w-full"
+                          className="w-full custom-input"
                         />
                         <small className="text-500 text-xs">
-                          Department &amp; official role are assigned by Admin after sign-up.
+                          An activation OTP will be emailed here right after registration.
                         </small>
                       </div>
-                    </div>
 
-                    {/* Profile Image Upload Box */}
-                    <div
-                      className="border-1 theme-card-border border-round-xl p-3 flex flex-wrap align-items-center justify-content-between gap-3"
-                      style={{ background: '#f8fafc' }}
-                    >
-                      <div className="flex align-items-center gap-3">
-                        {previewUrl ? (
-                          <Avatar image={previewUrl} size="xlarge" shape="circle" className="shadow-2" />
-                        ) : (
-                          <Avatar
-                            label={getInitials(name || 'User')}
-                            size="xlarge"
-                            shape="circle"
-                            style={{ background: 'var(--theme-gradient)', color: '#ffffff', fontWeight: 'bold' }}
+                      {/* Joining Date (Department & Role assigned by Admin) */}
+                      <div className="grid">
+                        <div className="col-12 flex flex-column gap-2">
+                          <label htmlFor="onboard-doj" className="font-semibold text-xs text-800 flex align-items-center gap-2">
+                            <i className="pi pi-calendar theme-accent-text font-bold" />
+                            <span>Date of Joining</span>
+                            <span className="text-red-500">*</span>
+                          </label>
+                          <Calendar
+                            inputId="onboard-doj"
+                            value={dateOfJoining}
+                            onChange={(e) => setDateOfJoining(e.value)}
+                            showIcon
+                            dateFormat="M dd, yy"
+                            className="w-full"
                           />
-                        )}
-                        <div>
-                          <div className="font-bold text-sm text-900">Profile Photograph</div>
-                          <div className="text-xs text-600 mt-1">
-                            .jpg, .jpeg, .png, .webp (max 5MB)
-                          </div>
+                          <small className="text-500 text-xs">
+                            Department &amp; official role are assigned by Admin after activation.
+                          </small>
                         </div>
                       </div>
 
-                      <div className="flex align-items-center gap-2 btn-upload-emerald">
-                        <FileUpload
-                          ref={fileUploadRef}
-                          mode="basic"
-                          name="photo"
-                          accept=".jpg,.jpeg,.png,.webp"
-                          maxFileSize={MAX_FILE_SIZE_BYTES}
-                          auto={false}
-                          customUpload
-                          onSelect={handleFileSelect}
-                          chooseLabel={previewUrl ? 'Replace Image' : 'Upload Image'}
-                          chooseOptions={{
-                            icon: 'pi pi-cloud-upload',
-                            className: 'p-button-sm'
-                          }}
-                        />
-                        {photoFile && (
-                          <Button
-                            type="button"
-                            icon="pi pi-times"
-                            rounded
-                            text
-                            severity="danger"
-                            onClick={handleClearPhoto}
-                            tooltip="Remove photo"
-                          />
-                        )}
-                      </div>
-                    </div>
+                      {/* Profile Image Upload Box */}
+                      <div
+                        className="border-1 theme-card-border border-round-xl p-3 flex flex-wrap align-items-center justify-content-between gap-3"
+                        style={{ background: '#f8fafc' }}
+                      >
+                        <div className="flex align-items-center gap-3">
+                          {previewUrl ? (
+                            <Avatar image={previewUrl} size="xlarge" shape="circle" className="shadow-2" />
+                          ) : (
+                            <Avatar
+                              label={getInitials(name || 'User')}
+                              size="xlarge"
+                              shape="circle"
+                              style={{ background: 'var(--theme-gradient)', color: '#ffffff', fontWeight: 'bold' }}
+                            />
+                          )}
+                          <div>
+                            <div className="font-bold text-sm text-900">Profile Photograph</div>
+                            <div className="text-xs text-600 mt-1">
+                              .jpg, .jpeg, .png, .webp (max 5MB)
+                            </div>
+                          </div>
+                        </div>
 
-                    {/* Main Submit Button */}
-                    <Button
-                      type="submit"
-                      label={
-                        isEmailVerified
-                          ? 'Complete Sign-Up & Create Account'
-                          : 'Verify Email OTP to Continue'
-                      }
-                      icon={isEmailVerified ? 'pi pi-arrow-right' : 'pi pi-lock'}
-                      iconPos="right"
-                      loading={submitting}
-                      disabled={submitting || !isEmailVerified}
-                      className={isEmailVerified ? 'btn-primary-emerald w-full mt-2' : 'w-full mt-2 p-button-secondary'}
-                      style={!isEmailVerified ? { borderRadius: '12px', padding: '0.9rem' } : {}}
-                    />
-                  </form>
+                        <div className="flex align-items-center gap-2 btn-upload-emerald">
+                          <FileUpload
+                            ref={fileUploadRef}
+                            mode="basic"
+                            name="photo"
+                            accept=".jpg,.jpeg,.png,.webp"
+                            maxFileSize={MAX_FILE_SIZE_BYTES}
+                            auto={false}
+                            customUpload
+                            onSelect={handleFileSelect}
+                            chooseLabel={previewUrl ? 'Replace Image' : 'Upload Image'}
+                            chooseOptions={{
+                              icon: 'pi pi-cloud-upload',
+                              className: 'p-button-sm'
+                            }}
+                          />
+                          {photoFile && (
+                            <Button
+                              type="button"
+                              icon="pi pi-times"
+                              rounded
+                              text
+                              severity="danger"
+                              onClick={handleClearPhoto}
+                              tooltip="Remove photo"
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Main Register Submit Button */}
+                      <Button
+                        type="submit"
+                        label="Register & Send Activation OTP"
+                        icon="pi pi-arrow-right"
+                        iconPos="right"
+                        loading={submitting}
+                        disabled={submitting}
+                        className="btn-primary-emerald w-full mt-2"
+                      />
+                    </form>
+                  )}
                 </div>
               ) : null}
               </div>

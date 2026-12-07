@@ -67,12 +67,17 @@ export default function EmployeeCardGrid({
                     </div>
                   </div>
                 </div>
-                <Tag
-                  value={emp.department}
-                  severity={getDepartmentSeverity(emp.department)}
-                  rounded
-                  className="flex-shrink-0"
-                />
+                <div className="flex flex-column align-items-end gap-1 flex-shrink-0">
+                  <Tag
+                    value={emp.department}
+                    severity={getDepartmentSeverity(emp.department)}
+                    rounded
+                  />
+                  <Tag
+                    value={emp.status || 'Active'}
+                    severity={emp.status === 'Registered' ? 'warning' : 'success'}
+                  />
+                </div>
               </div>
 
               <div className="surface-50 border-round-lg p-3 text-xs text-700 flex flex-column gap-2 border-1 surface-border">

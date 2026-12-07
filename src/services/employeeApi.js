@@ -7,7 +7,10 @@ async function parseResponse(res) {
     text = await res.text();
     const json = text ? JSON.parse(text) : {};
     if (!res.ok || json.success === false) {
-      throw new Error(json.message || `Request failed (${res.status})`);
+      const apiErr = new Error(json.message || `Request failed (${res.status})`);
+      apiErr.data = json;
+      apiErr.status = res.status;
+      throw apiErr;
     }
     return json;
   } catch (err) {
@@ -36,6 +39,24 @@ export async function verifyEmailOtp({ email, otp, otpChallenge }) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, otp, otpChallenge })
+  });
+  return parseResponse(res);
+}
+
+export async function activateEmployeeOtp({ email, otp, otpChallenge }) {
+  const res = await fetch(`${AUTH_BASE_URL}/activate-otp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, otp, otpChallenge })
+  });
+  return parseResponse(res);
+}
+
+export async function resendActivationOtp({ identifier }) {
+  const res = await fetch(`${AUTH_BASE_URL}/resend-activation-otp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier })
   });
   return parseResponse(res);
 }

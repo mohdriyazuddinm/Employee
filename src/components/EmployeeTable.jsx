@@ -154,6 +154,18 @@ export default function EmployeeTable({
           style={{ minWidth: '10rem' }}
         />
         <Column
+          field="status"
+          header="Status"
+          body={(row) => (
+            <Tag
+              value={row.status || 'Active'}
+              severity={row.status === 'Registered' ? 'warning' : 'success'}
+            />
+          )}
+          sortable
+          style={{ minWidth: '8rem' }}
+        />
+        <Column
           field="dateOfJoining"
           header="Date of Joining"
           body={dateBodyTemplate}

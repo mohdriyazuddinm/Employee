@@ -44,6 +44,7 @@ export const EMPLOYEE_SUMMARY_SELECT = {
   userId: true,
   designation: true,
   department: true,
+  status: true,
   dateOfJoining: true,
   photoKey: true,
   location: true,

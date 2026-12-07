@@ -18,6 +18,7 @@ model Employee {
   resetTokenExpiresAt DateTime?
   designation         String
   department          String
+  status              String    @default("Active") // Registered | Active
   dateOfJoining       DateTime
   photoUrl            String?
   photoKey            String?   // Stores S3 object key or local:filename

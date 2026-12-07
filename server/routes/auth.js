@@ -7,7 +7,7 @@ import {
   createOtpChallenge,
   verifyOtpChallenge
 } from '../lib/otpStore.js';
-import { sendOtpEmail, sendPasswordResetEmail } from '../lib/email.js';
+import { sendOtpEmail, sendPasswordResetEmail, sendWelcomeEmail } from '../lib/email.js';
 import {
   normalizeUserId,
   hashPassword,
@@ -128,6 +128,130 @@ router.post('/verify-otp', (req, res) => {
   }
 });
 
+// POST /api/auth/activate-otp (Verifies OTP for a newly Registered employee and flips status -> Active)
+router.post('/activate-otp', async (req, res) => {
+  try {
+    const { email, otp, otpChallenge } = req.body || {};
+    const normalized = normalizeEmail(email);
+    const result = verifyOtpChallenge(normalized, otp, otpChallenge);
+
+    if (!result.valid) {
+      return res.status(400).json({
+        success: false,
+        message: result.message
+      });
+    }
+
+    const existing = await prisma.employee.findUnique({
+      where: { email: normalized },
+      select: EMPLOYEE_SUMMARY_SELECT
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Employee registration record not found.'
+      });
+    }
+
+    const updated =
+      existing.status === 'Active'
+        ? existing
+        : await prisma.employee.update({
+            where: { id: existing.id },
+            data: { status: 'Active' },
+            select: EMPLOYEE_SUMMARY_SELECT
+          });
+
+    // Send Welcome email once activated (non-blocking if email fails)
+    await sendWelcomeEmail(updated);
+
+    const employeeToken = signSessionToken({
+      role: 'employee',
+      id: updated.id,
+      userId: updated.userId,
+      email: updated.email
+    });
+
+    res.json({
+      success: true,
+      employeeToken,
+      employee: sanitizeEmployee(updated),
+      message: `Account activated! Status changed from Registered to Active.`
+    });
+  } catch (err) {
+    console.error('[POST /api/auth/activate-otp]', err);
+    res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to activate account.'
+    });
+  }
+});
+
+// POST /api/auth/resend-activation-otp (Sends a fresh OTP to a Registered but unactivated employee)
+router.post('/resend-activation-otp', async (req, res) => {
+  try {
+    const { identifier } = req.body || {};
+    const cleanId = String(identifier || '').trim().toLowerCase();
+
+    if (!cleanId) {
+      return res.status(400).json({ success: false, message: 'Email or User ID is required.' });
+    }
+
+    const employee = await prisma.employee.findFirst({
+      where: {
+        OR: [
+          { email: normalizeEmail(cleanId) },
+          { userId: normalizeUserId(cleanId) }
+        ]
+      },
+      select: EMPLOYEE_SUMMARY_SELECT
+    });
+
+    if (!employee) {
+      return res.status(404).json({ success: false, message: 'No registered employee found.' });
+    }
+
+    if (employee.status === 'Active') {
+      return res.status(400).json({ success: false, message: 'Account is already Active. Please sign in normally.' });
+    }
+
+    if (!checkOtpRateLimit(`activate:${employee.email}`)) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many OTP requests. Please wait a few minutes.'
+      });
+    }
+
+    const otp = generateSixDigitOtp();
+    const otpChallenge = createOtpChallenge(employee.email, otp);
+    console.log(`\n========================================\n[AUTH] Resent Activation OTP for ${employee.email}: [ ${otp} ]\n========================================\n`);
+
+    const emailResult = await sendOtpEmail({
+      to: employee.email,
+      name: employee.name,
+      otp
+    });
+
+    if (!emailResult.sent) {
+      return res.status(500).json({
+        success: false,
+        message: emailResult.warning || 'Failed to deliver activation OTP email.'
+      });
+    }
+
+    res.json({
+      success: true,
+      otpChallenge,
+      email: employee.email,
+      message: `Fresh 6-digit activation OTP sent to ${employee.email}.`
+    });
+  } catch (err) {
+    console.error('[POST /api/auth/resend-activation-otp]', err);
+    res.status(500).json({ success: false, message: 'Failed to resend activation OTP.' });
+  }
+});
+
 // Shared helper for signing Admin HMAC session tokens
 function createAdminSessionPayload(email) {
   const expiresAt = Date.now() + 12 * 60 * 60 * 1000;
@@ -209,6 +333,16 @@ router.post('/employee-login', async (req, res) => {
       return res.status(401).json({
         success: false,
         message: 'Incorrect password. Please try again or use "Forgot Password?".'
+      });
+    }
+
+    if (employee.status === 'Registered') {
+      return res.status(403).json({
+        success: false,
+        needsOtpActivation: true,
+        email: employee.email,
+        name: employee.name,
+        message: 'Your account is currently in Registered status. Please verify your email OTP to become Active.'
       });
     }
 

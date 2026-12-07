@@ -3,8 +3,11 @@ import multer from 'multer';
 import prisma from '../lib/prisma.js';
 import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto, deleteEmployeePhoto } from '../lib/s3.js';
-import { sendWelcomeEmail } from '../lib/email.js';
-import { verifyEmailToken } from '../lib/otpStore.js';
+import { sendWelcomeEmail, sendOtpEmail } from '../lib/email.js';
+import {
+  generateSixDigitOtp,
+  createOtpChallenge
+} from '../lib/otpStore.js';
 import {
   normalizeUserId,
   hashPassword,
@@ -191,13 +194,6 @@ router.post('/', upload.single('photo'), async (req, res) => {
       });
     }
 
-    if (isOnboarding && !verifyEmailToken(normalizedEmail, emailVerificationToken)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Email address must be verified via OTP before onboarding can be completed.'
-      });
-    }
-
     if (isOnboarding) {
       const rawUserId = normalizeUserId(userId);
       if (!rawUserId || rawUserId.length < 3 || !/^[a-z0-9._-]+$/.test(rawUserId)) {
@@ -218,6 +214,14 @@ router.post('/', upload.single('photo'), async (req, res) => {
       where: { email: normalizedEmail }
     });
     if (existingEmail) {
+      if (existingEmail.status === 'Registered') {
+        return res.status(409).json({
+          success: false,
+          needsOtpActivation: true,
+          email: existingEmail.email,
+          message: 'This email is already registered (pending OTP activation). Sign in or resend activation OTP to activate your account.'
+        });
+      }
       return res.status(409).json({
         success: false,
         message: 'An employee with this email address already exists.'
@@ -251,27 +255,47 @@ router.post('/', upload.single('photo'), async (req, res) => {
         passwordHash: password ? hashPassword(password) : null,
         designation: finalDesignation,
         department: finalDepartment,
+        status: isOnboarding ? 'Registered' : 'Active',
         dateOfJoining: new Date(dateOfJoining),
         photoUrl: uploadResult.photoUrl,
         photoKey: uploadResult.photoKey
       }
     });
 
-    // Non-blocking welcome email
-    const emailResult = await sendWelcomeEmail(employee);
-
     const warnings = [];
     if (uploadResult.warning) warnings.push(uploadResult.warning);
-    if (emailResult.warning) warnings.push(emailResult.warning);
 
-    const employeeToken = isOnboarding
-      ? signSessionToken({ role: 'employee', id: employee.id, userId: employee.userId, email: employee.email })
-      : undefined;
+    if (isOnboarding) {
+      const otp = generateSixDigitOtp();
+      const otpChallenge = createOtpChallenge(normalizedEmail, otp);
+      console.log(`\n========================================\n[AUTH] Activation OTP for ${normalizedEmail}: [ ${otp} ]\n========================================\n`);
+
+      const otpEmailResult = await sendOtpEmail({
+        to: normalizedEmail,
+        name: employee.name,
+        otp
+      });
+      if (otpEmailResult.warning) warnings.push(otpEmailResult.warning);
+
+      return res.status(201).json({
+        success: true,
+        data: sanitizeEmployee(employee),
+        otpChallenge,
+        emailSent: otpEmailResult.sent,
+        warnings,
+        message: otpEmailResult.sent
+          ? `Account registered! Enter the 6-digit OTP sent to ${normalizedEmail} to activate your account.`
+          : 'Account registered! Email delivery failed — please check email settings or resend OTP.'
+      });
+    }
+
+    // Admin-created account starts Active immediately; send welcome email
+    const emailResult = await sendWelcomeEmail(employee);
+    if (emailResult.warning) warnings.push(emailResult.warning);
 
     res.status(201).json({
       success: true,
       data: sanitizeEmployee(employee),
-      employeeToken,
       emailSent: emailResult.sent,
       warnings
     });
