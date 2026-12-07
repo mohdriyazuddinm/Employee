@@ -1,64 +1,79 @@
 import { Resend } from 'resend';
 import { sendViaSmtp } from './smtpClient.js';
 
-async function dispatchHtmlEmail({ to, subject, html }) {
+async function trySendResend({ apiKey, fromEmail, to, subject, html }) {
+  try {
+    const resend = new Resend(apiKey);
+    const { data, error } = await resend.emails.send({
+      from: fromEmail,
+      to,
+      subject,
+      html
+    });
+    if (!error) {
+      return { sent: true, provider: 'Resend', id: data?.id };
+    }
+    return { sent: false, warning: `Resend failed: ${error.message}` };
+  } catch (err) {
+    return { sent: false, warning: `Resend exception: ${err.message}` };
+  }
+}
+
+async function trySendSmtp({ to, subject, html }) {
   const smtpUser = process.env.SMTP_USER;
   const smtpPass = process.env.SMTP_PASS;
-
-  // 1. Primary: Native Gmail/Custom TLS SMTP (delivers freely to any domain)
-  if (smtpUser && smtpPass && !smtpUser.startsWith('your_')) {
-    try {
-      const smtpResult = await sendViaSmtp({
-        host: process.env.SMTP_HOST || 'smtp.gmail.com',
-        port: process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 465,
-        user: smtpUser,
-        pass: smtpPass,
-        fromName: process.env.SMTP_FROM_NAME || 'Employee Portal',
-        to,
-        subject,
-        html
-      });
-      if (smtpResult.success) {
-        return { sent: true, provider: 'SMTP' };
-      }
-      console.warn('[SMTP] Delivery failed:', smtpResult.message);
-    } catch (smtpErr) {
-      console.warn('[SMTP] Connection exception:', smtpErr.message);
-    }
+  if (!smtpUser || !smtpPass || smtpUser.startsWith('your_')) {
+    return { sent: false, warning: 'SMTP credentials not configured.' };
   }
+  try {
+    const smtpResult = await sendViaSmtp({
+      host: process.env.SMTP_HOST || 'smtp.gmail.com',
+      port: process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 465,
+      user: smtpUser,
+      pass: smtpPass,
+      fromName: process.env.SMTP_FROM_NAME || 'Employee Portal',
+      to,
+      subject,
+      html
+    });
+    if (smtpResult.success) {
+      return { sent: true, provider: 'SMTP' };
+    }
+    console.warn('[SMTP] Delivery failed:', smtpResult.message);
+    return { sent: false, warning: smtpResult.message };
+  } catch (smtpErr) {
+    console.warn('[SMTP] Connection exception:', smtpErr.message);
+    return { sent: false, warning: smtpErr.message };
+  }
+}
 
-  // 2. Fallback: Resend API
+async function dispatchHtmlEmail({ to, subject, html }) {
   const apiKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+  const hasResend = Boolean(apiKey && !apiKey.startsWith('re_your_'));
+  const hasVerifiedCustomDomain = hasResend && !fromEmail.includes('onboarding@resend.dev');
 
-  if (apiKey && !apiKey.startsWith('re_your_')) {
-    try {
-      const resend = new Resend(apiKey);
-      const { data, error } = await resend.emails.send({
-        from: fromEmail,
-        to,
-        subject,
-        html
-      });
+  // 1. Prefer Resend HTTPS API first when a verified domain sender is configured (works reliably on Render)
+  if (hasVerifiedCustomDomain) {
+    const resendResult = await trySendResend({ apiKey, fromEmail, to, subject, html });
+    if (resendResult.sent) return resendResult;
+    console.warn('[Resend] Falling back to SMTP:', resendResult.warning);
+  }
 
-      if (!error) {
-        return { sent: true, provider: 'Resend', id: data?.id };
-      }
-      return {
-        sent: false,
-        warning: `Email delivery failed: ${error.message}`
-      };
-    } catch (err) {
-      return {
-        sent: false,
-        warning: `Email delivery exception: ${err.message}`
-      };
-    }
+  // 2. Try native TLS SMTP (works locally or when custom domain Resend isn't configured)
+  const smtpResult = await trySendSmtp({ to, subject, html });
+  if (smtpResult.sent) return smtpResult;
+
+  // 3. Final fallback: Resend even with default/sandbox sender
+  if (hasResend && !hasVerifiedCustomDomain) {
+    const resendFallback = await trySendResend({ apiKey, fromEmail, to, subject, html });
+    if (resendFallback.sent) return resendFallback;
+    return resendFallback;
   }
 
   return {
     sent: false,
-    warning: 'Email service credentials (SMTP or Resend) are not configured in .env.'
+    warning: smtpResult.warning || 'Email service credentials (Resend or SMTP) are not configured.'
   };
 }
 

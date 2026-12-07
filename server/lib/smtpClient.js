@@ -30,8 +30,8 @@ export function sendViaSmtp({ host = 'smtp.gmail.com', port = 465, user, pass, f
       } catch {
         // ignore destroy errors
       }
-      finish({ success: false, message: 'SMTP connection timed out after 15 seconds' });
-    }, 15000);
+      finish({ success: false, message: 'SMTP connection timed out after 8 seconds' });
+    }, 8000);
 
     const socket = tls.connect(
       {
