@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Card } from 'primereact/card';
 import { Button } from 'primereact/button';
 import { DataTable } from 'primereact/datatable';
@@ -7,31 +7,41 @@ import { Tag } from 'primereact/tag';
 import { Dialog } from 'primereact/dialog';
 import { Dropdown } from 'primereact/dropdown';
 import { Calendar } from 'primereact/calendar';
+import { InputText } from 'primereact/inputtext';
 import { InputTextarea } from 'primereact/inputtextarea';
+import { InputNumber } from 'primereact/inputnumber';
+import { MultiSelect } from 'primereact/multiselect';
 import { SelectButton } from 'primereact/selectbutton';
 import { FileUpload } from 'primereact/fileupload';
 import { Message } from 'primereact/message';
 import { ProgressBar } from 'primereact/progressbar';
 import { TabView, TabPanel } from 'primereact/tabview';
+import { Timeline } from 'primereact/timeline';
 import {
+  previewLeaveRequest,
   applyLeaveRequest,
   updateLeaveDraft,
   submitLeaveDraft,
   withdrawLeaveRequest,
   cancelApprovedLeaveRequest,
-  deleteLeaveDraft
+  deleteLeaveDraft,
+  selectOptionalHoliday,
+  submitCompOffRequest,
+  submitWfhRequest,
+  fetchTeamLeaveCalendar
 } from '../../services/employeeApi.js';
 import { formatJoiningDate } from '../../constants/departments.js';
 
 const LEAVE_TYPES = [
-  { label: 'Annual Leave', value: 'Annual', key: 'Annual' },
-  { label: 'Planned Leave', value: 'Planned', key: 'Planned' },
-  { label: 'Sick Leave', value: 'Sick', key: 'Sick' },
-  { label: 'Casual Leave', value: 'Casual', key: 'Casual' },
-  { label: 'Maternal Leave', value: 'Maternal', key: 'Maternal' },
-  { label: 'Paternal Leave', value: 'Paternal', key: 'Paternal' },
-  { label: 'Comp-Off (Compensatory Off)', value: 'Comp-Off', key: 'Comp-Off' },
-  { label: 'Work From Home (WFH)', value: 'WFH', key: 'WFH' }
+  { label: 'Annual / Earned Leave (EL)', value: 'Annual' },
+  { label: 'Planned Leave (PL)', value: 'Planned' },
+  { label: 'Sick Leave (SL)', value: 'Sick' },
+  { label: 'Casual Leave (CL)', value: 'Casual' },
+  { label: 'Maternal Leave (ML)', value: 'Maternal' },
+  { label: 'Paternal Leave (PTL)', value: 'Paternal' },
+  { label: 'Bereavement Leave (BL)', value: 'Bereavement' },
+  { label: 'Comp-Off (Compensatory Off)', value: 'Comp-Off' },
+  { label: 'Loss of Pay (LOP - Unpaid)', value: 'LOP' }
 ];
 
 const SESSION_OPTIONS = [
@@ -40,15 +50,27 @@ const SESSION_OPTIONS = [
   { label: 'Second Half', value: 'Second Half' }
 ];
 
-const DEFAULT_QUOTAS = {
-  Annual: 14,
-  Planned: 12,
-  Sick: 8,
-  Casual: 6,
-  Maternal: 180,
-  Paternal: 15,
-  'Comp-Off': 2,
-  WFH: 4
+const START_MULTI_SESSION_OPTIONS = [
+  { label: 'Full Day', value: 'Full Day' },
+  { label: 'Second Half', value: 'Second Half' }
+];
+
+const END_MULTI_SESSION_OPTIONS = [
+  { label: 'Full Day', value: 'Full Day' },
+  { label: 'First Half', value: 'First Half' }
+];
+
+const ICON_MAP = {
+  Annual: 'pi-sun',
+  Planned: 'pi-calendar-plus',
+  Sick: 'pi-heart',
+  Casual: 'pi-briefcase',
+  Maternal: 'pi-star',
+  Paternal: 'pi-users',
+  Bereavement: 'pi-shield',
+  'Comp-Off': 'pi-clock',
+  WFH: 'pi-home',
+  LOP: 'pi-minus-circle'
 };
 
 function toLocalYmd(dateVal) {
@@ -69,11 +91,29 @@ function statusSeverity(status) {
       return 'danger';
     case 'Pending':
     case 'CancellationPending':
+    case 'SentBack':
       return 'warning';
     case 'Cancelled':
       return 'info';
     default:
-      return 'secondary'; // Draft, Withdrawn
+      return 'secondary';
+  }
+}
+
+function txnSeverity(txnType) {
+  switch (txnType) {
+    case 'OPENING':
+    case 'ACCRUAL':
+    case 'CF':
+    case 'UNLOCK':
+      return 'success';
+    case 'DEBIT':
+    case 'LAPSE':
+      return 'danger';
+    case 'LOCK':
+      return 'warning';
+    default:
+      return 'info';
   }
 }
 
@@ -83,6 +123,8 @@ function balanceNoteForStatus(row) {
       return 'Not locked yet';
     case 'Pending':
       return 'Balance locked';
+    case 'SentBack':
+      return 'Sent back (restored)';
     case 'Approved':
       return 'Balance deducted';
     case 'CancellationPending':
@@ -100,101 +142,169 @@ export default function LeaveModule({
   employee,
   leaves = [],
   holidays = [],
-  leaveQuotas = DEFAULT_QUOTAS,
+  selectedOptionalHolidayIds = [],
+  optionalHolidayQuota = 2,
+  blackoutPeriods = [],
+  leavePolicyRules = {},
   leavePolicy,
+  leaveBalances = [],
+  leaveLedger = [],
+  compOffRequests = [],
+  wfhRequests = [],
+  directory = [],
   toast,
   onRefresh
 }) {
   const fileUploadRef = useRef(null);
+  const [activeTabIdx, setActiveTabIdx] = useState(0);
+
+  // Filters
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [typeFilter, setTypeFilter] = useState('ALL');
+  const [ledgerTypeFilter, setLedgerTypeFilter] = useState('ALL');
+  const [holidayLocFilter, setHolidayLocFilter] = useState('ALL');
+
+  // Apply / Edit Draft Leave Dialog
   const [dialogVisible, setDialogVisible] = useState(false);
   const [editingDraft, setEditingDraft] = useState(null);
-  const [cancelDialogRow, setCancelDialogRow] = useState(null);
-  const [cancelReason, setCancelReason] = useState('');
-  const [busyRowId, setBusyRowId] = useState(null);
-
   const [leaveType, setLeaveType] = useState('Annual');
-  const [daySession, setDaySession] = useState('Full Day');
+  const [startSession, setStartSession] = useState('Full Day');
+  const [endSession, setEndSession] = useState('Full Day');
   const [startDate, setStartDate] = useState(new Date());
   const [endDate, setEndDate] = useState(new Date());
   const [reason, setReason] = useState('');
+  const [contactNumber, setContactNumber] = useState(employee?.phone || '');
+  const [notifyEmails, setNotifyEmails] = useState([]);
   const [medicalFile, setMedicalFile] = useState(null);
   const [submittingMode, setSubmittingMode] = useState(null);
+  const [previewData, setPreviewData] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
-  const quotas = { ...DEFAULT_QUOTAS, ...leaveQuotas };
+  // Cancel / Timeline / CompOff / WFH Dialogs
+  const [cancelDialogRow, setCancelDialogRow] = useState(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [timelineRow, setTimelineRow] = useState(null);
+  const [busyRowId, setBusyRowId] = useState(null);
 
-  const lockedByType = useMemo(() => {
-    const map = {};
-    for (const l of leaves) {
-      if (l.status === 'Pending') {
-        map[l.leaveType] = +((map[l.leaveType] || 0) + Number(l.days || 0)).toFixed(2);
-      }
-    }
-    return map;
-  }, [leaves]);
+  const [compOffDialog, setCompOffDialog] = useState(false);
+  const [compWorkedDate, setCompWorkedDate] = useState(new Date());
+  const [compHours, setCompHours] = useState(8);
+  const [compReason, setCompReason] = useState('');
+  const [compSubmitting, setCompSubmitting] = useState(false);
 
-  const deductedByType = useMemo(() => {
-    const map = {};
-    for (const l of leaves) {
-      if (l.status === 'Approved' || l.status === 'CancellationPending') {
-        map[l.leaveType] = +((map[l.leaveType] || 0) + Number(l.days || 0)).toFixed(2);
-      }
-    }
-    return map;
-  }, [leaves]);
+  const [wfhDialog, setWfhDialog] = useState(false);
+  const [wfhStart, setWfhStart] = useState(new Date());
+  const [wfhEnd, setWfhEnd] = useState(new Date());
+  const [wfhLocation, setWfhLocation] = useState('Home Office');
+  const [wfhReason, setWfhReason] = useState('');
+  const [wfhSubmitting, setWfhSubmitting] = useState(false);
 
-  const balances = [
-    { key: 'Annual', label: 'Annual Leave', available: employee?.annualLeaveBalance ?? quotas.Annual, total: quotas.Annual, icon: 'pi-sun' },
-    { key: 'Planned', label: 'Planned Leave', available: employee?.plannedLeaveBalance ?? quotas.Planned, total: quotas.Planned, icon: 'pi-calendar-plus' },
-    { key: 'Sick', label: 'Sick Leave', available: employee?.sickLeaveBalance ?? quotas.Sick, total: quotas.Sick, icon: 'pi-heart' },
-    { key: 'Casual', label: 'Casual Leave', available: employee?.casualLeaveBalance ?? quotas.Casual, total: quotas.Casual, icon: 'pi-briefcase' },
-    { key: 'Maternal', label: 'Maternal Leave', available: employee?.maternalLeaveBalance ?? quotas.Maternal, total: quotas.Maternal, icon: 'pi-star' },
-    { key: 'Paternal', label: 'Paternal Leave', available: employee?.paternalLeaveBalance ?? quotas.Paternal, total: quotas.Paternal, icon: 'pi-users' },
-    { key: 'Comp-Off', label: 'Comp-Off', available: employee?.compOffBalance ?? quotas['Comp-Off'], total: quotas['Comp-Off'], icon: 'pi-clock' },
-    { key: 'WFH', label: 'WFH Quota', available: employee?.wfhBalance ?? quotas.WFH, total: quotas.WFH, icon: 'pi-home' }
-  ];
+  const [teamEvents, setTeamEvents] = useState([]);
+  const [teamLoading, setTeamLoading] = useState(false);
 
-  // Disabled dates array for PrimeReact Calendar so company holidays are disabled in the picker
+  const selectedOptionalSet = useMemo(() => new Set(selectedOptionalHolidayIds || []), [selectedOptionalHolidayIds]);
+
   const holidayDates = useMemo(
-    () => holidays.map((h) => new Date(`${h.date}T00:00:00`)),
-    [holidays]
+    () =>
+      holidays
+        .filter((h) => h.kind !== 'OPTIONAL' || selectedOptionalSet.has(h.id))
+        .map((h) => new Date(`${h.date}T00:00:00`)),
+    [holidays, selectedOptionalSet]
   );
 
   const startYmd = toLocalYmd(startDate);
-  const endYmd = daySession === 'Full Day' ? toLocalYmd(endDate) : startYmd;
+  const endYmd = toLocalYmd(endDate);
+  const isSingleDay = startYmd && endYmd && startYmd === endYmd;
+  const activeRule = leavePolicyRules[leaveType] || {};
+  const hasMedicalOnRecord = Boolean(medicalFile || editingDraft?.medicalDocumentUrl);
 
-  const overlappingHoliday = useMemo(() => {
-    if (!startYmd || !endYmd) return null;
-    return holidays.find((h) => h.date >= startYmd && h.date <= endYmd) || null;
-  }, [holidays, startYmd, endYmd]);
+  // Live preview API call whenever form date/type/session changes inside dialog
+  useEffect(() => {
+    if (!dialogVisible || !startYmd || !endYmd) return;
+    let cancelled = false;
+    setPreviewLoading(true);
+    previewLeaveRequest({
+      leaveType,
+      startDate: startDate?.toISOString(),
+      endDate: endDate?.toISOString(),
+      startDateLabel: startYmd,
+      endDateLabel: endYmd,
+      startSession,
+      endSession: isSingleDay ? startSession : endSession,
+      hasMedicalDoc: hasMedicalOnRecord,
+      excludeRequestId: editingDraft?.id || null
+    })
+      .then((res) => {
+        if (!cancelled) setPreviewData(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dialogVisible, leaveType, startYmd, endYmd, startSession, endSession, isSingleDay, hasMedicalOnRecord, editingDraft?.id]);
 
-  const computedDays = useMemo(() => {
-    if (!startYmd || !endYmd || endYmd < startYmd) return 0;
-    if (daySession === 'First Half' || daySession === 'Second Half') return 0.5;
-    const s = new Date(`${startYmd}T12:00:00.000Z`);
-    const e = new Date(`${endYmd}T12:00:00.000Z`);
-    return Math.round((e - s) / (1000 * 60 * 60 * 24)) + 1;
-  }, [startYmd, endYmd, daySession]);
-
-  const needsMedicalDoc = leaveType === 'Sick' && computedDays > 2;
-
-  const handleSessionChange = (val) => {
-    if (!val) return;
-    setDaySession(val);
-    if (val !== 'Full Day' && startDate) {
-      setEndDate(startDate);
+  // Load Team Calendar on tab switch
+  const loadTeamCalendar = async () => {
+    setTeamLoading(true);
+    try {
+      const res = await fetchTeamLeaveCalendar();
+      setTeamEvents(res.data || []);
+    } catch {
+      // ignore
+    } finally {
+      setTeamLoading(false);
     }
   };
 
-  const hasMedicalOnRecord = Boolean(medicalFile || editingDraft?.medicalDocumentUrl);
+  useEffect(() => {
+    if (activeTabIdx === 5 && teamEvents.length === 0) {
+      loadTeamCalendar();
+    }
+  }, [activeTabIdx]);
+
+  const colleagueOptions = useMemo(
+    () =>
+      directory
+        .filter((e) => e.id !== employee?.id && e.email)
+        .map((e) => ({ label: `${e.name} (${e.department})`, value: e.email })),
+    [directory, employee?.id]
+  );
+
+  const filteredLeaves = useMemo(() => {
+    return leaves.filter((l) => {
+      if (statusFilter !== 'ALL' && l.status !== statusFilter) return false;
+      if (typeFilter !== 'ALL' && l.leaveType !== typeFilter) return false;
+      return true;
+    });
+  }, [leaves, statusFilter, typeFilter]);
+
+  const filteredLedger = useMemo(() => {
+    if (ledgerTypeFilter === 'ALL') return leaveLedger;
+    return leaveLedger.filter((r) => r.leaveType === ledgerTypeFilter);
+  }, [leaveLedger, ledgerTypeFilter]);
+
+  const filteredHolidays = useMemo(() => {
+    if (holidayLocFilter === 'ALL') return holidays;
+    return holidays.filter((h) => h.location === holidayLocFilter);
+  }, [holidays, holidayLocFilter]);
 
   const resetForm = () => {
     setEditingDraft(null);
     setLeaveType('Annual');
-    setDaySession('Full Day');
+    setStartSession('Full Day');
+    setEndSession('Full Day');
     setStartDate(new Date());
     setEndDate(new Date());
     setReason('');
+    setContactNumber(employee?.phone || '');
+    setNotifyEmails([]);
     setMedicalFile(null);
+    setPreviewData(null);
     fileUploadRef.current?.clear();
   };
 
@@ -206,10 +316,13 @@ export default function LeaveModule({
   const openEditDraftDialog = (draft) => {
     setEditingDraft(draft);
     setLeaveType(draft.leaveType || 'Annual');
-    setDaySession(draft.daySession || 'Full Day');
+    setStartSession(draft.startSession || draft.daySession || 'Full Day');
+    setEndSession(draft.endSession || draft.daySession || 'Full Day');
     setStartDate(draft.startDate ? new Date(draft.startDate) : new Date());
     setEndDate(draft.endDate ? new Date(draft.endDate) : new Date());
     setReason(draft.reason || '');
+    setContactNumber(draft.contactNumber || employee?.phone || '');
+    setNotifyEmails(draft.notifyEmails || []);
     setMedicalFile(null);
     fileUploadRef.current?.clear();
     setDialogVisible(true);
@@ -221,60 +334,43 @@ export default function LeaveModule({
       return;
     }
 
-    if (overlappingHoliday) {
-      toast.current?.show({
-        severity: 'error',
-        summary: 'Holiday Selected',
-        detail: `Cannot apply leave on ${overlappingHoliday.name} (${overlappingHoliday.date}).`,
-        life: 4500
-      });
-      return;
-    }
-
-    if (submissionMode === 'submit' && needsMedicalDoc && !hasMedicalOnRecord) {
-      toast.current?.show({
-        severity: 'warn',
-        summary: 'Medical Document Required',
-        detail: 'Please upload a medical certificate for Sick Leave exceeding 2 days.',
-        life: 4500
-      });
-      return;
-    }
-
     setSubmittingMode(submissionMode);
     try {
       const payload = {
         leaveType,
-        daySession,
+        startSession,
+        endSession: isSingleDay ? startSession : endSession,
+        daySession: startSession,
         startDate: startDate.toISOString(),
-        endDate: (daySession === 'Full Day' ? endDate : startDate).toISOString(),
+        endDate: endDate.toISOString(),
         startDateLabel: startYmd,
         endDateLabel: endYmd,
         reason,
+        contactNumber,
+        notifyEmails,
         medicalFile,
         submissionMode
       };
 
-      if (editingDraft?.id) {
-        await updateLeaveDraft(editingDraft.id, payload);
-      } else {
-        await applyLeaveRequest(payload);
-      }
+      const res = editingDraft?.id
+        ? await updateLeaveDraft(editingDraft.id, payload)
+        : await applyLeaveRequest(payload);
 
+      const daysUsed = res?.data?.days ?? previewData?.days ?? 1;
       toast.current?.show({
         severity: 'success',
         summary: submissionMode === 'draft' ? 'Saved as Draft' : 'Submitted (Balance Locked)',
         detail:
           submissionMode === 'draft'
-            ? `${leaveType} (${daySession} • ${computedDays} d) saved in Draft. Balance not locked.`
-            : `${leaveType} (${daySession} • ${computedDays} d) submitted for approval with balance locked.`,
+            ? `${leaveType} (${daysUsed} d) saved in Draft without locking balance.`
+            : `${leaveType} (${daysUsed} d) submitted with balance locked.`,
         life: 3800
       });
       setDialogVisible(false);
       resetForm();
       await onRefresh();
     } catch (err) {
-      toast.current?.show({ severity: 'error', summary: 'Request Failed', detail: err.message, life: 4500 });
+      toast.current?.show({ severity: 'error', summary: 'Validation / Submit Error', detail: err.message, life: 4500 });
     } finally {
       setSubmittingMode(null);
     }
@@ -319,10 +415,64 @@ export default function LeaveModule({
       cancelDialogRow.id,
       () => cancelApprovedLeaveRequest(cancelDialogRow.id, cancelReason),
       'Cancellation Requested',
-      'Status moved to CancellationPending for approver review.'
+      'Moved to CancellationPending for approver review.'
     );
     setCancelDialogRow(null);
     setCancelReason('');
+  };
+
+  const handleToggleOptionalHoliday = async (holiday) => {
+    try {
+      const res = await selectOptionalHoliday(holiday.id);
+      toast.current?.show({ severity: 'success', summary: 'Holiday Preference Updated', detail: res.message, life: 3000 });
+      await onRefresh();
+    } catch (err) {
+      toast.current?.show({ severity: 'error', summary: 'Selection Limit', detail: err.message, life: 4000 });
+    }
+  };
+
+  const handleCompOffSubmit = async (e) => {
+    e.preventDefault();
+    setCompSubmitting(true);
+    try {
+      const res = await submitCompOffRequest({
+        workedDate: compWorkedDate.toISOString(),
+        workedDateLabel: toLocalYmd(compWorkedDate),
+        hours: compHours,
+        reason: compReason
+      });
+      toast.current?.show({ severity: 'success', summary: 'Comp-Off Requested', detail: res.message, life: 3500 });
+      setCompOffDialog(false);
+      setCompReason('');
+      await onRefresh();
+    } catch (err) {
+      toast.current?.show({ severity: 'error', summary: 'Comp-Off Error', detail: err.message, life: 4500 });
+    } finally {
+      setCompSubmitting(false);
+    }
+  };
+
+  const handleWfhSubmit = async (e) => {
+    e.preventDefault();
+    setWfhSubmitting(true);
+    try {
+      const res = await submitWfhRequest({
+        startDate: wfhStart.toISOString(),
+        endDate: wfhEnd.toISOString(),
+        startDateLabel: toLocalYmd(wfhStart),
+        endDateLabel: toLocalYmd(wfhEnd),
+        location: wfhLocation,
+        reason: wfhReason
+      });
+      toast.current?.show({ severity: 'success', summary: 'WFH Requested', detail: res.message, life: 3500 });
+      setWfhDialog(false);
+      setWfhReason('');
+      await onRefresh();
+    } catch (err) {
+      toast.current?.show({ severity: 'error', summary: 'WFH Error', detail: err.message, life: 4500 });
+    } finally {
+      setWfhSubmitting(false);
+    }
   };
 
   return (
@@ -334,47 +484,52 @@ export default function LeaveModule({
             <i className="pi pi-calendar-times text-xl" />
           </div>
           <div>
-            <h2 className="m-0 text-xl md:text-2xl font-black text-900">Leave &amp; Time Off</h2>
+            <h2 className="m-0 text-xl md:text-2xl font-black text-900">Leave, Comp-Off, WFH &amp; Holidays</h2>
             <p className="m-0 text-xs text-600 mt-1">
-              Total &amp; Available balances, Planned/Maternal/Paternal/Sick leaves, First/Second Half options &amp; holiday checks
+              Derived ledger balances, live preview validation, multi-day start/end sessions, optional holidays &amp; approval workflow
             </p>
           </div>
         </div>
-        <Button
-          label="Apply Leave / Comp-Off / WFH"
-          icon="pi pi-plus"
-          className="btn-primary-emerald p-button-sm"
-          onClick={openNewDialog}
-        />
+        <div className="flex flex-wrap gap-2">
+          <Button label="Request Comp-Off" icon="pi pi-clock" outlined size="small" className="theme-btn-outlined" onClick={() => setCompOffDialog(true)} />
+          <Button label="Request WFH" icon="pi pi-home" outlined size="small" className="theme-btn-outlined" onClick={() => setWfhDialog(true)} />
+          <Button label="Apply Leave" icon="pi pi-plus" className="btn-primary-emerald p-button-sm" onClick={openNewDialog} />
+        </div>
       </div>
 
-      {/* 8 Leave Balance Cards (Available vs Total + Locked vs Deducted breakdown) */}
+      {/* Balance Cards Grid (Opening, Accrued, CF, Locked, Used, Available & Total Entitlement) */}
       <div className="grid">
-        {balances.map((b) => {
-          const pct = b.total > 0 ? Math.min(100, Math.round((b.available / b.total) * 100)) : 0;
-          const lockedDays = lockedByType[b.key] || 0;
-          const deductedDays = deductedByType[b.key] ?? Math.max(0, +(b.total - b.available - lockedDays).toFixed(1));
+        {leaveBalances.map((b) => {
+          const pct = b.totalEntitlement > 0 ? Math.min(100, Math.round((b.available / b.totalEntitlement) * 100)) : 100;
           return (
-            <div key={b.label} className="col-12 sm:col-6 lg:col-3">
+            <div key={b.leaveType} className="col-12 sm:col-6 lg:col-3">
               <div className="hrms-kpi-card h-full flex flex-column justify-content-between gap-2">
                 <div className="flex align-items-start justify-content-between gap-2">
                   <div>
-                    <div className="text-xs font-bold text-600 uppercase">{b.label}</div>
+                    <div className="flex align-items-center gap-2">
+                      <span className="text-xs font-bold text-600 uppercase">{b.leaveType}</span>
+                      <Tag value={b.code} className="text-xs py-0 px-1 theme-soft-pill" />
+                    </div>
                     <div className="flex align-items-baseline gap-2 mt-2">
                       <span className="text-2xl font-black theme-soft-text">{b.available} d</span>
-                      <span className="text-xs text-500 font-semibold">available</span>
+                      <span className="text-xs text-500 font-semibold">{b.isPaid ? 'available' : 'unpaid used'}</span>
                     </div>
                   </div>
                   <span className="w-2rem h-2rem border-round-lg flex align-items-center justify-content-center theme-soft-pill flex-shrink-0">
-                    <i className={`pi ${b.icon} text-sm font-bold`} />
+                    <i className={`pi ${ICON_MAP[b.leaveType] || 'pi-calendar'} text-sm font-bold`} />
                   </span>
                 </div>
                 <div>
-                  <ProgressBar value={pct} showValue={false} style={{ height: '5px' }} />
-                  <div className="flex justify-content-between text-xs text-500 mt-1">
-                    <span>Total: <strong>{b.total} d</strong></span>
-                    {lockedDays > 0 && <span className="text-orange-600">Locked: <strong>{lockedDays} d</strong></span>}
-                    <span>Used: <strong>{deductedDays} d</strong></span>
+                  <ProgressBar value={b.isPaid ? pct : 0} showValue={false} style={{ height: '5px' }} />
+                  <div className="flex flex-wrap justify-content-between text-xs text-500 mt-1 gap-1">
+                    <span>Total: <strong>{b.totalEntitlement}d</strong></span>
+                    {b.accrued > 0 && <span className="text-green-700">Accrued: <strong>+{b.accrued}d</strong></span>}
+                    {b.carriedForward > 0 && <span>CF: <strong>{b.carriedForward}d</strong></span>}
+                    {b.pendingLocked > 0 && <span className="text-orange-600">Locked: <strong>{b.pendingLocked}d</strong></span>}
+                    <span>Used: <strong>{b.used}d</strong></span>
+                  </div>
+                  <div className="text-xs text-400 mt-1">
+                    {b.policyRule?.accrualType} • {b.policyRule?.sandwichRule ? 'Sandwich Rule On' : 'Excl. Weekends'}
                   </div>
                 </div>
               </div>
@@ -383,43 +538,76 @@ export default function LeaveModule({
         })}
       </div>
 
-      {/* Tabs: Approvals Tracker & Holiday Calendar */}
+      {/* Main Workspace Tabs */}
       <Card className="hrms-card">
-        <TabView>
-          <TabPanel header="Approval Tracker" leftIcon="pi pi-list mr-2">
+        <TabView activeIndex={activeTabIdx} onTabChange={(e) => setActiveTabIdx(e.index)}>
+          {/* TAB 1: MY REQUESTS & WORKFLOW */}
+          <TabPanel header={`My Requests (${leaves.length})`} leftIcon="pi pi-list mr-2">
             <Message
               severity="info"
               className="w-full mb-3 text-xs"
-              text={`Lifecycle: Draft → Submit (Balance Locked) → Pending → Approved (Deducted) / Rejected / Withdrawn (Restored). ${leavePolicy?.description || 'Future single-day leaves (≤ 1 day) cancel directly; multi-day or started leaves require approver review (CancellationPending).'}`}
+              text={`Workflow: Draft → Submit (Balance Locked) → Pending → Approved (Deducted) / SentBack / Rejected / Withdrawn (Restored). ${leavePolicy?.description || ''}`}
             />
-            <DataTable value={leaves} paginator={leaves.length > 6} rows={6} stripedRows responsiveLayout="scroll" emptyMessage="No leave requests yet.">
+            <div className="flex flex-wrap gap-2 mb-3">
+              <Dropdown
+                value={statusFilter}
+                options={['ALL', 'Draft', 'Pending', 'Approved', 'SentBack', 'CancellationPending', 'Cancelled', 'Rejected', 'Withdrawn'].map((s) => ({
+                  label: s === 'ALL' ? 'All Statuses' : s,
+                  value: s
+                }))}
+                onChange={(e) => setStatusFilter(e.value)}
+                className="w-14rem"
+              />
+              <Dropdown
+                value={typeFilter}
+                options={[{ label: 'All Leave Types', value: 'ALL' }, ...LEAVE_TYPES]}
+                onChange={(e) => setTypeFilter(e.value)}
+                className="w-14rem"
+              />
+            </div>
+
+            <DataTable value={filteredLeaves} paginator={filteredLeaves.length > 6} rows={6} stripedRows responsiveLayout="scroll" emptyMessage="No matching leave requests.">
               <Column
                 field="leaveType"
-                header="Type & Session"
+                header="Type & Sessions"
                 body={(r) => (
                   <div className="flex flex-column align-items-start gap-1">
                     <Tag value={r.leaveType} className="theme-soft-pill font-bold" />
-                    <span className="text-xs text-500 font-semibold">{r.daySession || 'Full Day'}</span>
+                    <span className="text-xs text-500 font-semibold">
+                      {r.startSession || r.daySession || 'Full Day'}
+                      {r.endSession && r.endSession !== (r.startSession || r.daySession) ? ` → ${r.endSession}` : ''}
+                    </span>
                   </div>
                 )}
                 sortable
               />
-              <Column header="Period" body={(r) => <span className="white-space-nowrap text-700 font-medium">{formatJoiningDate(r.startDate)} → {formatJoiningDate(r.endDate)}</span>} />
-              <Column field="days" header="Days" body={(r) => <strong className="white-space-nowrap">{r.days} d</strong>} sortable />
               <Column
-                field="reason"
-                header="Reason"
+                header="Period & Breakdown"
                 body={(r) => (
                   <div className="flex flex-column gap-1">
-                    <span>{r.reason}</span>
-                    {r.cancellationReason && (
-                      <span className="text-xs text-orange-700 font-medium">Cancel note: {r.cancellationReason}</span>
-                    )}
+                    <span className="white-space-nowrap text-700 font-medium">
+                      {formatJoiningDate(r.startDate)} → {formatJoiningDate(r.endDate)}
+                    </span>
+                    <span className="text-xs text-500">
+                      <strong>{r.days} d</strong>
+                      {r.sandwichDays > 0 ? ` (incl. ${r.sandwichDays} sandwich)` : ''}
+                    </span>
                   </div>
                 )}
               />
               <Column
-                header="Medical Doc"
+                field="reason"
+                header="Reason & Notes"
+                body={(r) => (
+                  <div className="flex flex-column gap-1">
+                    <span>{r.reason}</span>
+                    {r.approverComment && <span className="text-xs text-blue-700">Approver: {r.approverComment}</span>}
+                    {r.cancellationReason && <span className="text-xs text-orange-700">Cancel note: {r.cancellationReason}</span>}
+                  </div>
+                )}
+              />
+              <Column
+                header="Doc"
                 body={(r) =>
                   r.medicalDocumentUrl ? (
                     <a
@@ -429,14 +617,13 @@ export default function LeaveModule({
                       rel="noreferrer"
                       className="text-xs font-bold theme-accent-text white-space-nowrap"
                     >
-                      <i className="pi pi-file-pdf mr-1" />View Doc
+                      <i className="pi pi-file-pdf mr-1" />View
                     </a>
                   ) : (
                     <span className="text-xs text-400">—</span>
                   )
                 }
               />
-              <Column field="approverName" header="Approver" body={(r) => <span className="white-space-nowrap">{r.approverName}</span>} />
               <Column
                 field="status"
                 header="State"
@@ -452,102 +639,207 @@ export default function LeaveModule({
                 header="Actions"
                 body={(r) => {
                   const busy = busyRowId === r.id;
-                  if (r.status === 'Draft') {
-                    return (
-                      <div className="flex gap-1 white-space-nowrap">
-                        <Button icon="pi pi-pencil" label="Edit" size="small" text onClick={() => openEditDraftDialog(r)} disabled={busy} />
+                  return (
+                    <div className="flex align-items-center gap-1 white-space-nowrap">
+                      <Button icon="pi pi-history" size="small" text tooltip="View Timeline & Breakdown" onClick={() => setTimelineRow(r)} />
+                      {(r.status === 'Draft' || r.status === 'SentBack') && (
+                        <>
+                          <Button icon="pi pi-pencil" label="Edit" size="small" text onClick={() => openEditDraftDialog(r)} disabled={busy} />
+                          <Button
+                            icon="pi pi-send"
+                            label="Submit"
+                            size="small"
+                            text
+                            severity="success"
+                            loading={busy}
+                            onClick={() => runRowAction(r.id, () => submitLeaveDraft(r.id), 'Submitted', 'Balance locked pending approval.')}
+                          />
+                          <Button
+                            icon="pi pi-trash"
+                            size="small"
+                            text
+                            severity="danger"
+                            disabled={busy}
+                            onClick={() => runRowAction(r.id, () => deleteLeaveDraft(r.id), 'Deleted', 'Draft removed.')}
+                          />
+                        </>
+                      )}
+                      {r.status === 'Pending' && (
                         <Button
-                          icon="pi pi-send"
-                          label="Submit"
+                          icon="pi pi-undo"
+                          label="Withdraw"
                           size="small"
                           text
-                          severity="success"
+                          severity="warning"
                           loading={busy}
-                          onClick={() =>
-                            runRowAction(
-                              r.id,
-                              () => submitLeaveDraft(r.id),
-                              'Draft Submitted',
-                              'Submitted for approval with balance locked.'
-                            )
-                          }
+                          onClick={() => runRowAction(r.id, () => withdrawLeaveRequest(r.id), 'Withdrawn', 'Locked balance restored.')}
                         />
+                      )}
+                      {r.status === 'Approved' && (
                         <Button
-                          icon="pi pi-trash"
+                          icon={r.canDirectCancel ? 'pi pi-times' : 'pi pi-ban'}
+                          label={r.canDirectCancel ? 'Cancel' : 'Req Cancel'}
                           size="small"
                           text
                           severity="danger"
-                          disabled={busy}
-                          tooltip="Delete Draft"
-                          onClick={() => runRowAction(r.id, () => deleteLeaveDraft(r.id), 'Draft Deleted', 'Draft removed cleanly.')}
+                          loading={busy}
+                          tooltip={r.cancelPolicyReason}
+                          onClick={() => handleApprovedCancelClick(r)}
                         />
-                      </div>
-                    );
-                  }
-                  if (r.status === 'Pending') {
-                    return (
-                      <Button
-                        icon="pi pi-undo"
-                        label="Withdraw"
-                        size="small"
-                        text
-                        severity="warning"
-                        loading={busy}
-                        onClick={() =>
-                          runRowAction(
-                            r.id,
-                            () => withdrawLeaveRequest(r.id),
-                            'Withdrawn',
-                            'Pending request withdrawn & locked balance restored.'
-                          )
-                        }
-                      />
-                    );
-                  }
-                  if (r.status === 'Approved') {
-                    return (
-                      <Button
-                        icon={r.canDirectCancel ? 'pi pi-times' : 'pi pi-ban'}
-                        label={r.canDirectCancel ? 'Cancel Leave' : 'Request Cancel'}
-                        size="small"
-                        text
-                        severity="danger"
-                        loading={busy}
-                        tooltip={r.cancelPolicyReason}
-                        onClick={() => handleApprovedCancelClick(r)}
-                      />
-                    );
-                  }
-                  if (r.status === 'CancellationPending') {
-                    return <span className="text-xs font-semibold text-orange-600 white-space-nowrap">Awaiting Approver</span>;
-                  }
-                  return <span className="text-xs text-400 white-space-nowrap">Final</span>;
+                      )}
+                    </div>
+                  );
                 }}
               />
             </DataTable>
           </TabPanel>
 
-          <TabPanel header="Company Holiday Calendar" leftIcon="pi pi-calendar mr-2">
-            <DataTable value={holidays} stripedRows responsiveLayout="scroll">
+          {/* TAB 2: LEDGER / TRANSACTIONS */}
+          <TabPanel header={`Balance Ledger (${leaveLedger.length})`} leftIcon="pi pi-book mr-2">
+            <div className="flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+              <span className="text-xs text-600 font-semibold">
+                Immutable audit trail: OPENING + ACCRUAL + CF + ADJ − USED − LOCKED = Available
+              </span>
+              <Dropdown
+                value={ledgerTypeFilter}
+                options={[{ label: 'All Leave Types', value: 'ALL' }, ...LEAVE_TYPES, { label: 'Work From Home (WFH)', value: 'WFH' }]}
+                onChange={(e) => setLedgerTypeFilter(e.value)}
+                className="w-15rem"
+              />
+            </div>
+            <DataTable value={filteredLedger} paginator={filteredLedger.length > 8} rows={8} stripedRows responsiveLayout="scroll" emptyMessage="No ledger transactions yet.">
+              <Column field="leaveType" header="Leave Type" body={(r) => <Tag value={r.leaveType} className="theme-soft-pill font-bold" />} sortable />
+              <Column field="txnType" header="Txn Type" body={(r) => <Tag value={r.txnType} severity={txnSeverity(r.txnType)} />} sortable />
+              <Column
+                field="days"
+                header="Days"
+                body={(r) => (
+                  <strong className={r.days >= 0 ? 'text-green-700' : 'text-red-600'}>
+                    {r.days >= 0 ? `+${r.days}` : r.days} d
+                  </strong>
+                )}
+              />
+              <Column field="note" header="Description / Reference" />
+              <Column header="Expires" body={(r) => (r.expiresOn ? formatJoiningDate(r.expiresOn) : '—')} />
+              <Column header="Date" body={(r) => <span className="white-space-nowrap text-xs text-600">{formatJoiningDate(r.createdAt)}</span>} sortable />
+            </DataTable>
+          </TabPanel>
+
+          {/* TAB 3: COMP-OFF 2-STEP EARN & FIFO CREDITS */}
+          <TabPanel header={`Comp-Off Credits (${compOffRequests.length})`} leftIcon="pi pi-clock mr-2">
+            <div className="flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+              <span className="text-xs text-600">
+                Work on a holiday or weekend (4h+ = 0.5d, 8h+ = 1.0d) to earn Comp-Off credits valid for 90 days (consumed oldest-first FIFO).
+              </span>
+              <Button label="Request Comp-Off Credit" icon="pi pi-plus" size="small" className="btn-primary-emerald" onClick={() => setCompOffDialog(true)} />
+            </div>
+            <DataTable value={compOffRequests} stripedRows responsiveLayout="scroll" emptyMessage="No comp-off earn requests yet.">
+              <Column header="Worked Date" body={(r) => <strong>{formatJoiningDate(r.workedDate)}</strong>} />
+              <Column field="hours" header="Hours" body={(r) => `${r.hours} hrs`} />
+              <Column field="creditDays" header="Credit" body={(r) => <strong>{r.creditDays} d</strong>} />
+              <Column field="remainingDays" header="Remaining (FIFO)" body={(r) => <span>{r.remainingDays} d</span>} />
+              <Column header="Expires On" body={(r) => (r.expiresOn ? formatJoiningDate(r.expiresOn) : '—')} />
+              <Column field="reason" header="Work Reason" />
+              <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={statusSeverity(r.status)} />} />
+            </DataTable>
+          </TabPanel>
+
+          {/* TAB 4: WFH / REMOTE WORK REQUESTS */}
+          <TabPanel header={`WFH Requests (${wfhRequests.length})`} leftIcon="pi pi-home mr-2">
+            <div className="flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+              <span className="text-xs text-600">
+                WFH marks attendance as remote present (waives office geo-fence) without deducting Paid Leave balances.
+              </span>
+              <Button label="New WFH Request" icon="pi pi-plus" size="small" className="btn-primary-emerald" onClick={() => setWfhDialog(true)} />
+            </div>
+            <DataTable value={wfhRequests} stripedRows responsiveLayout="scroll" emptyMessage="No WFH requests submitted yet.">
+              <Column header="Dates" body={(r) => <span className="white-space-nowrap">{formatJoiningDate(r.startDate)} → {formatJoiningDate(r.endDate)}</span>} />
+              <Column field="days" header="Working Days" body={(r) => <strong>{r.days} d</strong>} />
+              <Column field="location" header="Remote Location" />
+              <Column field="reason" header="Reason" />
+              <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={statusSeverity(r.status)} />} />
+            </DataTable>
+          </TabPanel>
+
+          {/* TAB 5: HOLIDAY CALENDAR (MANDATORY + OPTIONAL PICKER) */}
+          <TabPanel header="Holiday Calendar" leftIcon="pi pi-calendar mr-2">
+            <div className="flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+              <Message
+                severity="info"
+                className="text-xs m-0"
+                text={`Optional Holidays Selected: ${selectedOptionalSet.size} / ${optionalHolidayQuota} allowed. Weekly Offs: Saturday & Sunday. Blackout: ${blackoutPeriods.map((b) => `${b.name} (${b.startDate}..${b.endDate})`).join(', ') || 'None'}.`}
+              />
+              <Dropdown
+                value={holidayLocFilter}
+                options={[
+                  { label: 'All Locations', value: 'ALL' },
+                  { label: 'All Offices', value: 'All Offices' },
+                  { label: 'Hyderabad HQ', value: 'Hyderabad HQ' },
+                  { label: 'Bengaluru', value: 'Bengaluru' }
+                ]}
+                onChange={(e) => setHolidayLocFilter(e.value)}
+                className="w-13rem"
+              />
+            </div>
+            <DataTable value={filteredHolidays} stripedRows responsiveLayout="scroll">
               <Column field="date" header="Date" body={(r) => <strong className="white-space-nowrap">{formatJoiningDate(r.date)}</strong>} sortable />
               <Column field="day" header="Day" />
               <Column field="name" header="Holiday" body={(r) => <span className="font-bold text-900">{r.name}</span>} />
-              <Column field="type" header="Category" body={(r) => <Tag value={r.type} severity={r.type.includes('Public') || r.type.includes('National') ? 'success' : 'info'} />} />
-              <Column field="location" header="Location" />
+              <Column
+                field="kind"
+                header="Mandatory / Optional"
+                body={(r) => <Tag value={r.kind || 'MANDATORY'} severity={r.kind === 'OPTIONAL' ? 'warning' : 'success'} />}
+              />
+              <Column field="location" header="Location Scope" />
+              <Column
+                header="Optional Choice"
+                body={(r) =>
+                  r.kind === 'OPTIONAL' ? (
+                    <Button
+                      size="small"
+                      outlined={!selectedOptionalSet.has(r.id)}
+                      severity={selectedOptionalSet.has(r.id) ? 'success' : 'secondary'}
+                      icon={selectedOptionalSet.has(r.id) ? 'pi pi-check-circle' : 'pi pi-circle'}
+                      label={selectedOptionalSet.has(r.id) ? 'Selected' : 'Select'}
+                      onClick={() => handleToggleOptionalHoliday(r)}
+                    />
+                  ) : (
+                    <span className="text-xs text-500">Fixed Company Holiday</span>
+                  )
+                }
+              />
+            </DataTable>
+          </TabPanel>
+
+          {/* TAB 6: TEAM CALENDAR */}
+          <TabPanel header="Team Calendar" leftIcon="pi pi-users mr-2">
+            <div className="flex justify-content-between align-items-center mb-3">
+              <span className="text-xs text-600">
+                Upcoming &amp; active leave / WFH schedules for <strong>{employee?.department}</strong>
+              </span>
+              <Button icon="pi pi-refresh" label="Refresh" size="small" outlined onClick={loadTeamCalendar} loading={teamLoading} />
+            </div>
+            <DataTable value={teamEvents} loading={teamLoading} stripedRows responsiveLayout="scroll" emptyMessage="No team members scheduled off.">
+              <Column field="employeeName" header="Colleague" body={(r) => <strong>{r.employeeName}</strong>} />
+              <Column field="designation" header="Role" />
+              <Column field="leaveType" header="Type" body={(r) => <Tag value={r.leaveType} severity={r.kind === 'WFH' ? 'info' : 'warning'} />} />
+              <Column header="Period" body={(r) => <span className="white-space-nowrap">{formatJoiningDate(r.startDate)} → {formatJoiningDate(r.endDate)}</span>} />
+              <Column field="days" header="Days" body={(r) => `${r.days} d`} />
+              <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={statusSeverity(r.status)} />} />
             </DataTable>
           </TabPanel>
         </TabView>
       </Card>
 
-      {/* Apply / Edit Draft Dialog */}
+      {/* APPLY / EDIT DRAFT DIALOG WITH LIVE PREVIEW */}
       <Dialog
         visible={dialogVisible}
         onHide={() => {
           setDialogVisible(false);
           resetForm();
         }}
-        header={editingDraft ? 'Edit Leave Draft' : 'Apply for Leave, Comp-Off or WFH'}
-        style={{ width: '540px', maxWidth: '94vw' }}
+        header={editingDraft ? 'Edit & Re-Submit Leave' : 'Apply for Leave (Live Policy & Working-Day Preview)'}
+        style={{ width: '620px', maxWidth: '95vw' }}
         modal
       >
         <form
@@ -557,30 +849,31 @@ export default function LeaveModule({
           }}
           className="flex flex-column gap-3 pt-2"
         >
-          <div className="flex flex-column gap-2">
-            <label className="text-xs font-bold text-800">Leave Type *</label>
-            <Dropdown value={leaveType} options={LEAVE_TYPES} onChange={(e) => setLeaveType(e.value)} className="w-full" />
+          <div className="grid">
+            <div className="col-12 md:col-7 flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">Leave Type *</label>
+              <Dropdown value={leaveType} options={LEAVE_TYPES} onChange={(e) => setLeaveType(e.value)} className="w-full" />
+            </div>
+            <div className="col-12 md:col-5 flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">Contact Number During Leave</label>
+              <InputText value={contactNumber} onChange={(e) => setContactNumber(e.target.value)} placeholder="+91 98..." className="w-full" />
+            </div>
           </div>
 
-          <div className="flex flex-column gap-2">
-            <label className="text-xs font-bold text-800">Day Session Option *</label>
-            <SelectButton
-              value={daySession}
-              options={SESSION_OPTIONS}
-              onChange={(e) => handleSessionChange(e.value)}
-            />
+          <div className="text-xs text-600 px-2 py-1 border-round theme-soft-pill">
+            <strong>{activeRule.name || leaveType}:</strong> Notice: {activeRule.minNoticeDays || 0}d • Max consecutive: {activeRule.maxConsecutiveDays || 15}d • Backdate limit: {activeRule.backdateLimitDays ?? 7}d • {activeRule.sandwichRule ? 'Sandwich rule active' : 'Weekends/holidays excluded'}
           </div>
 
           <div className="grid">
-            <div className="col-6 flex flex-column gap-2">
-              <label className="text-xs font-bold text-800">Start Date *</label>
+            <div className="col-12 sm:col-6 flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">From Date *</label>
               <Calendar
                 value={startDate}
                 disabledDates={holidayDates}
                 onChange={(e) => {
                   const val = e.value;
                   setStartDate(val);
-                  if (daySession !== 'Full Day' || (val && endDate && val > endDate)) {
+                  if (val && endDate && val > endDate) {
                     setEndDate(val);
                   }
                 }}
@@ -589,11 +882,10 @@ export default function LeaveModule({
                 className="w-full"
               />
             </div>
-            <div className="col-6 flex flex-column gap-2">
-              <label className="text-xs font-bold text-800">End Date *</label>
+            <div className="col-12 sm:col-6 flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">To Date *</label>
               <Calendar
-                value={daySession === 'Full Day' ? endDate : startDate}
-                disabled={daySession !== 'Full Day'}
+                value={endDate}
                 disabledDates={holidayDates}
                 onChange={(e) => setEndDate(e.value)}
                 minDate={startDate}
@@ -604,32 +896,60 @@ export default function LeaveModule({
             </div>
           </div>
 
-          {/* Calculated Days Pill */}
-          <div className="p-2 border-round-lg theme-soft-pill text-xs flex align-items-center justify-content-between">
-            <span>
-              Selected Duration: <strong>{computedDays} day(s)</strong> ({daySession})
-            </span>
-            <span>Company holidays blocked</span>
+          <div className="grid">
+            <div className="col-12 sm:col-6 flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">{isSingleDay ? 'Day Session *' : 'Start Date Session'}</label>
+              <SelectButton
+                value={startSession}
+                options={isSingleDay ? SESSION_OPTIONS : START_MULTI_SESSION_OPTIONS}
+                onChange={(e) => {
+                  if (!e.value) return;
+                  setStartSession(e.value);
+                  if (isSingleDay) setEndSession(e.value);
+                }}
+              />
+            </div>
+            {!isSingleDay && (
+              <div className="col-12 sm:col-6 flex flex-column gap-2">
+                <label className="text-xs font-bold text-800">End Date Session</label>
+                <SelectButton
+                  value={endSession}
+                  options={END_MULTI_SESSION_OPTIONS}
+                  onChange={(e) => e.value && setEndSession(e.value)}
+                />
+              </div>
+            )}
           </div>
 
-          {/* Holiday Conflict Blocker Message */}
-          {overlappingHoliday && (
-            <Message
-              severity="error"
-              text={`Holiday Blocked: ${overlappingHoliday.name} (${overlappingHoliday.date}). Leave cannot be applied on a holiday.`}
-              className="w-full text-xs"
-            />
-          )}
+          {/* LIVE PREVIEW PANEL */}
+          <div className="p-3 border-round-xl surface-100 border-1 surface-border flex flex-column gap-2">
+            <div className="flex justify-content-between align-items-center text-xs font-bold text-900">
+              <span>Live Leave Preview {previewLoading ? '(Calculating...)' : ''}</span>
+              {previewData && (
+                <span>
+                  Net Debit: <strong>{previewData.days} d</strong> (Working: {previewData.workingDays}d{previewData.sandwichDays > 0 ? `, Sandwich: +${previewData.sandwichDays}d` : ''})
+                </span>
+              )}
+            </div>
+            {previewData?.approvalSteps?.length > 0 && (
+              <div className="text-xs text-600">
+                Approval Route: {previewData.approvalSteps.map((s) => `${s.level} (${s.approverName})`).join(' → ')}
+              </div>
+            )}
+            {previewData?.warnings?.map((w, i) => (
+              <Message key={i} severity="warn" text={w} className="w-full text-xs" />
+            ))}
+            {previewData?.errors?.map((errMsg, i) => (
+              <Message key={i} severity="error" text={errMsg} className="w-full text-xs" />
+            ))}
+          </div>
 
-          {/* Mandatory Medical Document Upload for Sick Leave > 2 days */}
-          {needsMedicalDoc && (
+          {/* Medical Document Upload */}
+          {(leaveType === 'Sick' && (previewData?.days ?? 0) > 2) && (
             <div className="p-3 border-round-xl bg-amber-50 border-1 border-amber-300 flex flex-column gap-2">
               <div className="text-xs font-bold text-amber-900 flex align-items-center gap-2">
                 <i className="pi pi-file-pdf" />
                 <span>Medical Document Required (Sick Leave &gt; 2 days) *</span>
-              </div>
-              <div className="text-xs text-700">
-                Attach a doctor&apos;s prescription or medical certificate (PDF, JPG, PNG, WEBP up to 5MB) for approval.
               </div>
               <div className="flex flex-wrap align-items-center gap-2 btn-upload-emerald">
                 <FileUpload
@@ -652,13 +972,26 @@ export default function LeaveModule({
           )}
 
           <div className="flex flex-column gap-2">
+            <label className="text-xs font-bold text-800">Notify / CC Colleagues</label>
+            <MultiSelect
+              value={notifyEmails}
+              options={colleagueOptions}
+              onChange={(e) => setNotifyEmails(e.value)}
+              placeholder="Optional: notify teammates while you are out"
+              display="chip"
+              filter
+              className="w-full"
+            />
+          </div>
+
+          <div className="flex flex-column gap-2">
             <label className="text-xs font-bold text-800">Reason *</label>
             <InputTextarea
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               rows={3}
               required
-              placeholder="Enter details for manager approval..."
+              placeholder="Enter reason for manager/HR approval..."
               className="w-full custom-input"
             />
           </div>
@@ -680,7 +1013,7 @@ export default function LeaveModule({
               icon="pi pi-save"
               outlined
               loading={submittingMode === 'draft'}
-              disabled={Boolean(submittingMode) || Boolean(overlappingHoliday)}
+              disabled={Boolean(submittingMode)}
               onClick={() => handleSaveOrSubmit('draft')}
               className="p-button-sm"
             />
@@ -689,41 +1022,117 @@ export default function LeaveModule({
               label="Submit & Lock Balance"
               icon="pi pi-send"
               loading={submittingMode === 'submit'}
-              disabled={Boolean(submittingMode) || Boolean(overlappingHoliday) || (needsMedicalDoc && !hasMedicalOnRecord)}
+              disabled={Boolean(submittingMode) || (previewData && !previewData.valid)}
               className="btn-primary-emerald p-button-sm"
             />
           </div>
         </form>
       </Dialog>
 
-      {/* Request Cancellation Reason Dialog (when policy requires Approver review -> CancellationPending) */}
-      <Dialog
-        visible={Boolean(cancelDialogRow)}
-        onHide={() => setCancelDialogRow(null)}
-        header="Request Leave Cancellation"
-        style={{ width: '440px', maxWidth: '94vw' }}
-        modal
-      >
+      {/* REQUEST CANCELLATION DIALOG */}
+      <Dialog visible={Boolean(cancelDialogRow)} onHide={() => setCancelDialogRow(null)} header="Request Leave Cancellation" style={{ width: '440px', maxWidth: '94vw' }} modal>
         <form onSubmit={submitCancellationRequest} className="flex flex-column gap-3 pt-2">
-          <Message
-            severity="warn"
-            className="w-full text-xs"
-            text={cancelDialogRow?.cancelPolicyReason || 'This leave requires approver confirmation before balance is restored.'}
-          />
+          <Message severity="warn" className="w-full text-xs" text={cancelDialogRow?.cancelPolicyReason || 'Requires approver review before restoring balance.'} />
           <div className="flex flex-column gap-2">
             <label className="text-xs font-bold text-800">Cancellation Reason *</label>
-            <InputTextarea
-              value={cancelReason}
-              onChange={(e) => setCancelReason(e.target.value)}
-              rows={3}
-              required
-              placeholder="Explain why you need to cancel this approved leave..."
-              className="w-full custom-input"
-            />
+            <InputTextarea value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} rows={3} required className="w-full custom-input" />
           </div>
-          <div className="flex justify-content-end gap-2 pt-1">
+          <div className="flex justify-content-end gap-2">
             <Button type="button" label="Close" text severity="secondary" onClick={() => setCancelDialogRow(null)} />
             <Button type="submit" label="Send Cancel Request" icon="pi pi-send" severity="danger" className="p-button-sm" />
+          </div>
+        </form>
+      </Dialog>
+
+      {/* APPROVAL TIMELINE & PER-DAY BREAKDOWN DIALOG */}
+      <Dialog visible={Boolean(timelineRow)} onHide={() => setTimelineRow(null)} header="Leave Audit Trail & Breakdown" style={{ width: '560px', maxWidth: '95vw' }} modal>
+        {timelineRow && (
+          <div className="flex flex-column gap-3 pt-2">
+            <div className="text-xs font-bold text-700 uppercase">Approval Workflow Steps</div>
+            <Timeline
+              value={timelineRow.approvalSteps || [{ level: 'L1 Manager', approverName: timelineRow.approverName, status: timelineRow.status }]}
+              content={(step) => (
+                <div className="pb-2">
+                  <div className="text-sm font-bold text-900">{step.level} — {step.approverName}</div>
+                  <div className="text-xs text-600">
+                    Status: <strong>{step.status}</strong> {step.actedAt ? `• ${formatJoiningDate(step.actedAt)}` : ''}
+                  </div>
+                  {step.comment && <div className="text-xs text-700 mt-1">Comment: {step.comment}</div>}
+                </div>
+              )}
+            />
+            {Array.isArray(timelineRow.dayBreakdown) && timelineRow.dayBreakdown.length > 0 && (
+              <>
+                <div className="text-xs font-bold text-700 uppercase">Per-Day Calculation Breakdown</div>
+                <DataTable value={timelineRow.dayBreakdown} size="small" responsiveLayout="scroll">
+                  <Column field="date" header="Date" />
+                  <Column field="session" header="Session" />
+                  <Column field="dayValue" header="Credit/Debit" body={(d) => `${d.dayValue} d`} />
+                  <Column
+                    header="Calendar Note"
+                    body={(d) =>
+                      d.countedAsSandwich
+                        ? 'Sandwich Rule Applied'
+                        : d.isHoliday
+                        ? `Holiday (${d.holidayName})`
+                        : d.isWeeklyOff
+                        ? 'Weekly Off (Excluded)'
+                        : 'Working Day'
+                    }
+                  />
+                </DataTable>
+              </>
+            )}
+          </div>
+        )}
+      </Dialog>
+
+      {/* REQUEST COMP-OFF EARN DIALOG */}
+      <Dialog visible={compOffDialog} onHide={() => setCompOffDialog(false)} header="Request Comp-Off Credit (Worked on Holiday / Weekend)" style={{ width: '460px', maxWidth: '94vw' }} modal>
+        <form onSubmit={handleCompOffSubmit} className="flex flex-column gap-3 pt-2">
+          <div className="flex flex-column gap-2">
+            <label className="text-xs font-bold text-800">Worked Holiday / Weekly Off Date *</label>
+            <Calendar value={compWorkedDate} onChange={(e) => setCompWorkedDate(e.value)} showIcon dateFormat="M dd, yy" className="w-full" />
+          </div>
+          <div className="flex flex-column gap-2">
+            <label className="text-xs font-bold text-800">Hours Worked (4-7.9h = 0.5d, 8h+ = 1.0d) *</label>
+            <InputNumber value={compHours} onValueChange={(e) => setCompHours(e.value)} min={4} max={16} step={0.5} className="w-full" />
+          </div>
+          <div className="flex flex-column gap-2">
+            <label className="text-xs font-bold text-800">Work Summary *</label>
+            <InputTextarea value={compReason} onChange={(e) => setCompReason(e.target.value)} rows={3} required placeholder="Production release / on-call deployment..." className="w-full custom-input" />
+          </div>
+          <div className="flex justify-content-end gap-2">
+            <Button type="button" label="Cancel" text severity="secondary" onClick={() => setCompOffDialog(false)} />
+            <Button type="submit" label="Submit Comp-Off Request" icon="pi pi-check" loading={compSubmitting} className="btn-primary-emerald p-button-sm" />
+          </div>
+        </form>
+      </Dialog>
+
+      {/* REQUEST WFH DIALOG */}
+      <Dialog visible={wfhDialog} onHide={() => setWfhDialog(false)} header="Request Work From Home (WFH)" style={{ width: '460px', maxWidth: '94vw' }} modal>
+        <form onSubmit={handleWfhSubmit} className="flex flex-column gap-3 pt-2">
+          <div className="grid">
+            <div className="col-6 flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">Start Date *</label>
+              <Calendar value={wfhStart} onChange={(e) => setWfhStart(e.value)} showIcon dateFormat="M dd, yy" className="w-full" />
+            </div>
+            <div className="col-6 flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">End Date *</label>
+              <Calendar value={wfhEnd} minDate={wfhStart} onChange={(e) => setWfhEnd(e.value)} showIcon dateFormat="M dd, yy" className="w-full" />
+            </div>
+          </div>
+          <div className="flex flex-column gap-2">
+            <label className="text-xs font-bold text-800">Remote Location *</label>
+            <InputText value={wfhLocation} onChange={(e) => setWfhLocation(e.target.value)} required className="w-full" />
+          </div>
+          <div className="flex flex-column gap-2">
+            <label className="text-xs font-bold text-800">Reason *</label>
+            <InputTextarea value={wfhReason} onChange={(e) => setWfhReason(e.target.value)} rows={3} required className="w-full custom-input" />
+          </div>
+          <div className="flex justify-content-end gap-2">
+            <Button type="button" label="Cancel" text severity="secondary" onClick={() => setWfhDialog(false)} />
+            <Button type="submit" label="Submit WFH Request" icon="pi pi-home" loading={wfhSubmitting} className="btn-primary-emerald p-button-sm" />
           </div>
         </form>
       </Dialog>

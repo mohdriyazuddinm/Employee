@@ -6,15 +6,28 @@ import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto } from '../lib/s3.js';
 import {
   HOLIDAY_CALENDAR,
+  OPTIONAL_HOLIDAY_QUOTA,
+  WEEKLY_OFF_DAYS,
+  BLACKOUT_PERIODS,
   SHIFT_SCHEDULES,
   OFFICE_COORDS,
   LEAVE_TOTAL_QUOTAS,
+  LEAVE_POLICY_RULES,
   LEAVE_CANCELLATION_POLICY,
   getLeaveBalanceField,
+  getApplicableHolidays,
   findOverlappingHoliday,
   canDirectCancelApprovedLeave,
   ensureEmployeeHrmsData
 } from '../lib/hrmsSeed.js';
+import {
+  evaluateLeavePreview,
+  appendLedgerEntry,
+  buildEmployeeBalanceSummary,
+  getEmployeeSelectedOptionalHolidayIds,
+  buildApprovalSteps,
+  enumerateYmdDates
+} from '../lib/leaveEngine.js';
 import hrmsAdminRouter from './hrmsAdmin.js';
 
 const router = express.Router();
@@ -108,7 +121,11 @@ router.get('/workspace', async (req, res) => {
       teamRecognitions,
       tickets,
       dependents,
-      allEmployees
+      allEmployees,
+      leaveLedger,
+      optionalHolidays,
+      compOffRequests,
+      wfhRequests
     ] = await Promise.all([
       prisma.leaveRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.attendanceLog.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
@@ -124,18 +141,33 @@ router.get('/workspace', async (req, res) => {
       }),
       prisma.supportTicket.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.dependent.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
-      prisma.employee.findMany({ select: EMPLOYEE_SUMMARY_SELECT, orderBy: { name: 'asc' } })
+      prisma.employee.findMany({ select: EMPLOYEE_SUMMARY_SELECT, orderBy: { name: 'asc' } }),
+      prisma.leaveLedger.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
+      prisma.employeeOptionalHoliday.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
+      prisma.compOffRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
+      prisma.wfhRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } })
     ]);
 
     const surveys = myEngagement.filter((e) => e.kind === 'Survey');
+    const selectedOptionalHolidayIds = optionalHolidays.map((o) => o.holidayId);
+    const leaveBalances = await buildEmployeeBalanceSummary(req.employee, leaveLedger, leaves);
 
     res.json({
       success: true,
       data: {
         employee: sanitizeEmployee(req.employee),
         holidays: HOLIDAY_CALENDAR,
+        selectedOptionalHolidayIds,
+        optionalHolidayQuota: OPTIONAL_HOLIDAY_QUOTA,
+        weeklyOffDays: WEEKLY_OFF_DAYS,
+        blackoutPeriods: BLACKOUT_PERIODS,
         leaveQuotas: LEAVE_TOTAL_QUOTAS,
+        leavePolicyRules: LEAVE_POLICY_RULES,
         leavePolicy: LEAVE_CANCELLATION_POLICY,
+        leaveBalances,
+        leaveLedger,
+        compOffRequests,
+        wfhRequests,
         shifts: SHIFT_SCHEDULES,
         officeCoords: OFFICE_COORDS,
         leaves: leaves.map((l) => {
@@ -164,17 +196,120 @@ router.get('/workspace', async (req, res) => {
   }
 });
 
-// --- 1. LEAVE & TIME OFF (State Machine: Draft -> Pending -> Approved/Rejected/Withdrawn/CancellationPending/Cancelled) ---
-async function parseAndValidateLeaveInput(body, file, existingDoc = null) {
+// --- 1. LEAVE & TIME OFF (Ledger, Preview Engine, State Machine, Comp-Off, WFH, Holidays) ---
+function parseNotifyEmails(val) {
+  if (Array.isArray(val)) return val.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof val === 'string' && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v).trim()).filter(Boolean);
+    } catch {
+      return val.split(',').map((v) => v.trim()).filter(Boolean);
+    }
+  }
+  return [];
+}
+
+async function lockBalanceAndRecordLedger(employee, leaveType, days, refRequestId) {
+  const balanceField = getLeaveBalanceField(leaveType);
+  if (leaveType === 'LOP') {
+    const currentLop = employee.lopDaysUsed ?? 0;
+    await prisma.employee.update({
+      where: { id: employee.id },
+      data: { lopDaysUsed: +(currentLop + days).toFixed(2) }
+    });
+    await appendLedgerEntry({
+      employeeId: employee.id,
+      leaveType: 'LOP',
+      txnType: 'LOCK',
+      days: -days,
+      refRequestId,
+      note: `Unpaid leave (LOP) locked for ${days} day(s)`
+    });
+    return;
+  }
+
+  if (balanceField) {
+    const available = employee[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0;
+    await prisma.employee.update({
+      where: { id: employee.id },
+      data: { [balanceField]: Math.max(0, +(available - days).toFixed(2)) }
+    });
+  }
+
+  // FIFO deduction across earned Comp-Off credits when consuming Comp-Off
+  if (leaveType === 'Comp-Off') {
+    let remainingToConsume = days;
+    const credits = await prisma.compOffRequest.findMany({
+      where: { employeeId: employee.id, status: 'Approved', remainingDays: { gt: 0 } },
+      orderBy: { expiresOn: 'asc' }
+    });
+    for (const credit of credits) {
+      if (remainingToConsume <= 0) break;
+      const take = Math.min(credit.remainingDays, remainingToConsume);
+      await prisma.compOffRequest.update({
+        where: { id: credit.id },
+        data: { remainingDays: +(credit.remainingDays - take).toFixed(2) }
+      });
+      remainingToConsume = +(remainingToConsume - take).toFixed(2);
+    }
+  }
+
+  await appendLedgerEntry({
+    employeeId: employee.id,
+    leaveType,
+    txnType: 'LOCK',
+    days: -days,
+    refRequestId,
+    note: `Locked ${days} day(s) on leave submission`
+  });
+}
+
+async function restoreEmployeeBalanceAndLedger(employeeId, leaveType, days, refRequestId, noteText) {
+  const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
+  if (!emp) return;
+
+  if (leaveType === 'LOP') {
+    const curLop = emp.lopDaysUsed ?? 0;
+    await prisma.employee.update({
+      where: { id: employeeId },
+      data: { lopDaysUsed: Math.max(0, +(curLop - days).toFixed(2)) }
+    });
+  } else {
+    const balanceField = getLeaveBalanceField(leaveType);
+    if (balanceField) {
+      const currentBal = emp[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0;
+      await prisma.employee.update({
+        where: { id: employeeId },
+        data: { [balanceField]: +(currentBal + days).toFixed(2) }
+      });
+    }
+  }
+
+  await appendLedgerEntry({
+    employeeId,
+    leaveType,
+    txnType: 'UNLOCK',
+    days,
+    refRequestId,
+    note: noteText || `Restored ${days} day(s)`
+  });
+}
+
+async function prepareAndValidateRequest(req, file, existingDoc = null, excludeRequestId = null, isDraft = false) {
   const {
     leaveType,
-    daySession = 'Full Day',
+    daySession,
+    startSession,
+    endSession,
     startDate,
     endDate,
     startDateLabel,
     endDateLabel,
-    reason
-  } = body || {};
+    reason,
+    contactNumber,
+    notifyEmails
+  } = req.body || {};
 
   if (!leaveType || (!startDate && !startDateLabel) || (!endDate && !endDateLabel) || !reason?.trim()) {
     throw { statusCode: 400, message: 'Leave type, dates, and reason are required.' };
@@ -182,39 +317,8 @@ async function parseAndValidateLeaveInput(body, file, existingDoc = null) {
 
   const startYmd = toYmdDate(startDate, startDateLabel);
   const endYmd = toYmdDate(endDate, endDateLabel);
-  if (!startYmd || !endYmd) {
-    throw { statusCode: 400, message: 'Invalid start or end date.' };
-  }
-  if (endYmd < startYmd) {
-    throw { statusCode: 400, message: 'End date cannot be earlier than start date.' };
-  }
-
-  const overlappingHoliday = findOverlappingHoliday(startYmd, endYmd);
-  if (overlappingHoliday) {
-    throw {
-      statusCode: 400,
-      message: `Leave cannot be applied on a company holiday (${overlappingHoliday.name} on ${overlappingHoliday.date}).`
-    };
-  }
-
-  const normalizedSession = ['Full Day', 'First Half', 'Second Half'].includes(daySession)
-    ? daySession
-    : 'Full Day';
-
-  let days;
-  if (normalizedSession === 'First Half' || normalizedSession === 'Second Half') {
-    if (startYmd !== endYmd) {
-      throw {
-        statusCode: 400,
-        message: `${normalizedSession} leave applies to a single date. Keep Start Date and End Date the same.`
-      };
-    }
-    days = 0.5;
-  } else {
-    const startUtc = new Date(`${startYmd}T12:00:00.000Z`);
-    const endUtc = new Date(`${endYmd}T12:00:00.000Z`);
-    days = Math.round((endUtc - startUtc) / (1000 * 60 * 60 * 24)) + 1;
-  }
+  const resolvedStartSession = startSession || daySession || 'Full Day';
+  const resolvedEndSession = startYmd === endYmd ? resolvedStartSession : endSession || 'Full Day';
 
   let medicalDocumentUrl = existingDoc?.url || null;
   let medicalDocumentName = existingDoc?.name || null;
@@ -227,86 +331,178 @@ async function parseAndValidateLeaveInput(body, file, existingDoc = null) {
     medicalDocumentName = file.originalname || 'medical-document';
   }
 
-  return {
+  const preview = await evaluateLeavePreview({
+    employee: req.employee,
     leaveType,
-    daySession: normalizedSession,
     startYmd,
     endYmd,
-    days,
+    startSession: resolvedStartSession,
+    endSession: resolvedEndSession,
+    hasMedicalDoc: Boolean(medicalDocumentUrl),
+    ignoreDocumentCheck: isDraft,
+    excludeRequestId
+  });
+
+  if (!preview.valid) {
+    throw { statusCode: 400, message: preview.errors[0] };
+  }
+
+  return {
+    ...preview,
     reason: reason.trim(),
+    contactNumber: String(contactNumber || '').trim() || null,
+    notifyEmails: parseNotifyEmails(notifyEmails),
     medicalDocumentUrl,
     medicalDocumentName
   };
 }
 
-async function lockBalanceForSubmit(employee, leaveType, days, medicalDocumentUrl) {
-  if (leaveType === 'Sick' && days > 2 && !medicalDocumentUrl) {
-    throw {
-      statusCode: 400,
-      message: 'Medical certificate / document upload is required for Sick Leave exceeding 2 days.'
-    };
+// GET /api/hrms/leaves/balances
+router.get('/leaves/balances', async (req, res) => {
+  try {
+    const [ledger, leaves] = await Promise.all([
+      prisma.leaveLedger.findMany({ where: { employeeId: req.employee.id }, orderBy: { createdAt: 'desc' } }),
+      prisma.leaveRequest.findMany({ where: { employeeId: req.employee.id } })
+    ]);
+    const summary = await buildEmployeeBalanceSummary(req.employee, ledger, leaves);
+    res.json({ success: true, data: summary });
+  } catch (err) {
+    console.error('[GET /leaves/balances]', err);
+    res.status(500).json({ success: false, message: 'Failed to load leave balances.' });
   }
+});
 
-  const balanceField = getLeaveBalanceField(leaveType);
-  const availableBalance = balanceField
-    ? (employee[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0)
-    : 0;
-
-  if (balanceField && availableBalance < days) {
-    throw {
-      statusCode: 400,
-      message: `Insufficient ${leaveType} balance (${availableBalance} days available, ${days} requested).`
-    };
+// GET /api/hrms/leaves/ledger?type=
+router.get('/leaves/ledger', async (req, res) => {
+  try {
+    const where = { employeeId: req.employee.id };
+    if (req.query.type && req.query.type !== 'ALL') {
+      where.leaveType = String(req.query.type);
+    }
+    const entries = await prisma.leaveLedger.findMany({ where, orderBy: { createdAt: 'desc' } });
+    res.json({ success: true, data: entries });
+  } catch (err) {
+    console.error('[GET /leaves/ledger]', err);
+    res.status(500).json({ success: false, message: 'Failed to load leave ledger.' });
   }
+});
 
-  if (balanceField) {
-    await prisma.employee.update({
-      where: { id: employee.id },
-      data: { [balanceField]: Math.max(0, +(availableBalance - days).toFixed(2)) }
+// POST /api/hrms/holidays/optional/select
+router.post('/holidays/optional/select', async (req, res) => {
+  try {
+    const { holidayId } = req.body || {};
+    const holiday = HOLIDAY_CALENDAR.find((h) => h.id === holidayId && h.kind === 'OPTIONAL');
+    if (!holiday) {
+      return res.status(400).json({ success: false, message: 'Valid optional holiday is required.' });
+    }
+    const year = Number(holiday.date.slice(0, 4)) || 2026;
+    const existing = await prisma.employeeOptionalHoliday.findFirst({
+      where: { employeeId: req.employee.id, holidayId, year }
     });
-  }
-}
 
-async function restoreEmployeeBalance(employeeId, leaveType, days) {
-  const balanceField = getLeaveBalanceField(leaveType);
-  if (!balanceField) return;
-  const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
-  if (!emp) return;
-  const currentBal = emp[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0;
-  await prisma.employee.update({
-    where: { id: employeeId },
-    data: { [balanceField]: +(currentBal + days).toFixed(2) }
-  });
-}
+    if (existing) {
+      await prisma.employeeOptionalHoliday.delete({ where: { id: existing.id } });
+      return res.json({ success: true, selected: false, message: `Removed optional holiday: ${holiday.name}.` });
+    }
+
+    const currentCount = await prisma.employeeOptionalHoliday.count({
+      where: { employeeId: req.employee.id, year }
+    });
+    if (currentCount >= OPTIONAL_HOLIDAY_QUOTA) {
+      return res.status(400).json({
+        success: false,
+        message: `You can select up to ${OPTIONAL_HOLIDAY_QUOTA} optional holidays for ${year}. Unselect one first.`
+      });
+    }
+
+    await prisma.employeeOptionalHoliday.create({
+      data: { employeeId: req.employee.id, holidayId, year }
+    });
+    res.json({ success: true, selected: true, message: `Selected optional holiday: ${holiday.name}.` });
+  } catch (err) {
+    console.error('[POST /holidays/optional/select]', err);
+    res.status(500).json({ success: false, message: 'Failed to update optional holiday selection.' });
+  }
+});
+
+// POST /api/hrms/leaves/preview — Live validation & working day calculation without saving
+router.post('/leaves/preview', async (req, res) => {
+  try {
+    const {
+      leaveType = 'Annual',
+      startDate,
+      endDate,
+      startDateLabel,
+      endDateLabel,
+      daySession,
+      startSession,
+      endSession,
+      hasMedicalDoc = false,
+      excludeRequestId = null
+    } = req.body || {};
+
+    const startYmd = toYmdDate(startDate, startDateLabel);
+    const endYmd = toYmdDate(endDate, endDateLabel);
+    const resolvedStartSession = startSession || daySession || 'Full Day';
+    const resolvedEndSession = startYmd === endYmd ? resolvedStartSession : endSession || 'Full Day';
+
+    const preview = await evaluateLeavePreview({
+      employee: req.employee,
+      leaveType,
+      startYmd,
+      endYmd,
+      startSession: resolvedStartSession,
+      endSession: resolvedEndSession,
+      hasMedicalDoc: Boolean(hasMedicalDoc),
+      ignoreDocumentCheck: false,
+      excludeRequestId
+    });
+
+    res.json({ success: true, data: preview });
+  } catch (err) {
+    console.error('[POST /api/hrms/leaves/preview]', err);
+    res.status(500).json({ success: false, message: 'Failed to preview leave calculation.' });
+  }
+});
 
 // POST /api/hrms/leaves — Save as Draft OR Submit (locks balance -> Pending)
 router.post('/leaves', upload.single('medicalDocument'), async (req, res) => {
   try {
     const isDraft = req.body?.submissionMode === 'draft';
-    const parsed = await parseAndValidateLeaveInput(req.body, req.file);
-
-    if (!isDraft) {
-      await lockBalanceForSubmit(req.employee, parsed.leaveType, parsed.days, parsed.medicalDocumentUrl);
-    }
+    const parsed = await prepareAndValidateRequest(req, req.file, null, null, isDraft);
+    const approverSteps = isDraft ? parsed.approvalSteps : parsed.approvalSteps;
 
     const created = await prisma.leaveRequest.create({
       data: {
         employeeId: req.employee.id,
         leaveType: parsed.leaveType,
-        daySession: parsed.daySession,
+        daySession: parsed.startSession,
+        startSession: parsed.startSession,
+        endSession: parsed.endSession,
         startDate: new Date(`${parsed.startYmd}T12:00:00.000Z`),
         endDate: new Date(`${parsed.endYmd}T12:00:00.000Z`),
         days: parsed.days,
+        workingDays: parsed.workingDays,
+        calendarDays: parsed.calendarDays,
+        sandwichDays: parsed.sandwichDays,
+        dayBreakdown: parsed.dayBreakdown,
         reason: parsed.reason,
+        contactNumber: parsed.contactNumber,
+        notifyEmails: parsed.notifyEmails,
         medicalDocumentUrl: parsed.medicalDocumentUrl,
         medicalDocumentName: parsed.medicalDocumentName,
         status: isDraft ? 'Draft' : 'Pending',
         balanceState: isDraft ? 'None' : 'Locked',
-        approverName: req.employee.managerName || 'VP of Operations'
+        approverName: approverSteps[0]?.approverName || req.employee.managerName || 'VP of Operations',
+        approvalSteps: approverSteps
       }
     });
 
-    res.status(201).json({ success: true, data: created });
+    if (!isDraft) {
+      await lockBalanceAndRecordLedger(req.employee, parsed.leaveType, parsed.days, created.id);
+    }
+
+    res.status(201).json({ success: true, data: created, warnings: parsed.warnings });
   } catch (err) {
     if (err?.statusCode) {
       return res.status(err.statusCode).json({ success: false, message: err.message });
@@ -316,85 +512,113 @@ router.post('/leaves', upload.single('medicalDocument'), async (req, res) => {
   }
 });
 
-// PUT /api/hrms/leaves/:id — Update Draft (and optionally submit -> Pending)
+// PUT /api/hrms/leaves/:id — Update Draft or SentBack request
 router.put('/leaves/:id', upload.single('medicalDocument'), async (req, res) => {
   try {
     const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
     if (!existing || existing.employeeId !== req.employee.id) {
       return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
-    if (existing.status !== 'Draft') {
-      return res.status(400).json({ success: false, message: 'Only Draft requests can be edited.' });
+    if (!['Draft', 'SentBack'].includes(existing.status)) {
+      return res.status(400).json({ success: false, message: 'Only Draft or SentBack requests can be edited.' });
     }
 
     const isDraft = req.body?.submissionMode === 'draft';
-    const parsed = await parseAndValidateLeaveInput(req.body, req.file, {
-      url: existing.medicalDocumentUrl,
-      name: existing.medicalDocumentName
-    });
-
-    if (!isDraft) {
-      await lockBalanceForSubmit(req.employee, parsed.leaveType, parsed.days, parsed.medicalDocumentUrl);
-    }
+    const parsed = await prepareAndValidateRequest(
+      req,
+      req.file,
+      { url: existing.medicalDocumentUrl, name: existing.medicalDocumentName },
+      existing.id,
+      isDraft
+    );
 
     const updated = await prisma.leaveRequest.update({
       where: { id: existing.id },
       data: {
         leaveType: parsed.leaveType,
-        daySession: parsed.daySession,
+        daySession: parsed.startSession,
+        startSession: parsed.startSession,
+        endSession: parsed.endSession,
         startDate: new Date(`${parsed.startYmd}T12:00:00.000Z`),
         endDate: new Date(`${parsed.endYmd}T12:00:00.000Z`),
         days: parsed.days,
+        workingDays: parsed.workingDays,
+        calendarDays: parsed.calendarDays,
+        sandwichDays: parsed.sandwichDays,
+        dayBreakdown: parsed.dayBreakdown,
         reason: parsed.reason,
+        contactNumber: parsed.contactNumber,
+        notifyEmails: parsed.notifyEmails,
         medicalDocumentUrl: parsed.medicalDocumentUrl,
         medicalDocumentName: parsed.medicalDocumentName,
         status: isDraft ? 'Draft' : 'Pending',
-        balanceState: isDraft ? 'None' : 'Locked'
+        balanceState: isDraft ? 'None' : 'Locked',
+        approverName: parsed.approvalSteps[0]?.approverName || existing.approverName,
+        approvalSteps: parsed.approvalSteps
       }
     });
 
-    res.json({ success: true, data: updated });
+    if (!isDraft) {
+      await lockBalanceAndRecordLedger(req.employee, parsed.leaveType, parsed.days, updated.id);
+    }
+
+    res.json({ success: true, data: updated, warnings: parsed.warnings });
   } catch (err) {
     if (err?.statusCode) {
       return res.status(err.statusCode).json({ success: false, message: err.message });
     }
     console.error('[PUT /api/hrms/leaves/:id]', err);
-    res.status(500).json({ success: false, message: err.message || 'Failed to update draft.' });
+    res.status(500).json({ success: false, message: err.message || 'Failed to update leave request.' });
   }
 });
 
-// POST /api/hrms/leaves/:id/submit — Draft -> Pending (balance locked)
+// POST /api/hrms/leaves/:id/submit — Draft / SentBack -> Pending (balance locked)
 router.post('/leaves/:id/submit', async (req, res) => {
   try {
     const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
     if (!existing || existing.employeeId !== req.employee.id) {
       return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
-    if (existing.status !== 'Draft') {
+    if (!['Draft', 'SentBack'].includes(existing.status)) {
       return res.status(400).json({ success: false, message: `Cannot submit a request in ${existing.status} state.` });
     }
 
     const startYmd = new Date(existing.startDate).toISOString().split('T')[0];
     const endYmd = new Date(existing.endDate).toISOString().split('T')[0];
-    const overlappingHoliday = findOverlappingHoliday(startYmd, endYmd);
-    if (overlappingHoliday) {
-      return res.status(400).json({
-        success: false,
-        message: `Leave cannot be submitted on a company holiday (${overlappingHoliday.name} on ${overlappingHoliday.date}).`
-      });
+
+    const preview = await evaluateLeavePreview({
+      employee: req.employee,
+      leaveType: existing.leaveType,
+      startYmd,
+      endYmd,
+      startSession: existing.startSession || existing.daySession || 'Full Day',
+      endSession: existing.endSession || existing.daySession || 'Full Day',
+      hasMedicalDoc: Boolean(existing.medicalDocumentUrl),
+      ignoreDocumentCheck: false,
+      excludeRequestId: existing.id
+    });
+
+    if (!preview.valid) {
+      return res.status(400).json({ success: false, message: preview.errors[0] });
     }
 
-    await lockBalanceForSubmit(req.employee, existing.leaveType, existing.days, existing.medicalDocumentUrl);
+    const approvalSteps = buildApprovalSteps(req.employee, existing.leaveType, preview.days);
+    await lockBalanceAndRecordLedger(req.employee, existing.leaveType, preview.days, existing.id);
 
     const updated = await prisma.leaveRequest.update({
       where: { id: existing.id },
       data: {
+        days: preview.days,
+        workingDays: preview.workingDays,
+        sandwichDays: preview.sandwichDays,
+        dayBreakdown: preview.dayBreakdown,
         status: 'Pending',
-        balanceState: 'Locked'
+        balanceState: 'Locked',
+        approvalSteps
       }
     });
 
-    res.json({ success: true, data: updated, message: 'Draft submitted. Leave balance is now locked pending approval.' });
+    res.json({ success: true, data: updated, message: 'Submitted! Leave balance is now locked pending approval.' });
   } catch (err) {
     if (err?.statusCode) {
       return res.status(err.statusCode).json({ success: false, message: err.message });
@@ -415,7 +639,13 @@ router.post('/leaves/:id/withdraw', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Only Pending requests can be withdrawn.' });
     }
 
-    await restoreEmployeeBalance(req.employee.id, existing.leaveType, existing.days);
+    await restoreEmployeeBalanceAndLedger(
+      req.employee.id,
+      existing.leaveType,
+      existing.days,
+      existing.id,
+      `Withdrawn by employee (${existing.days}d unlocked)`
+    );
 
     const updated = await prisma.leaveRequest.update({
       where: { id: existing.id },
@@ -450,7 +680,13 @@ router.post('/leaves/:id/cancel', async (req, res) => {
     const policyCheck = canDirectCancelApprovedLeave(existing);
 
     if (policyCheck.allowed) {
-      await restoreEmployeeBalance(req.employee.id, existing.leaveType, existing.days);
+      await restoreEmployeeBalanceAndLedger(
+        req.employee.id,
+        existing.leaveType,
+        existing.days,
+        existing.id,
+        `Cancelled within policy by employee (+${existing.days}d restored)`
+      );
       const updated = await prisma.leaveRequest.update({
         where: { id: existing.id },
         data: {
@@ -487,17 +723,17 @@ router.post('/leaves/:id/cancel', async (req, res) => {
   }
 });
 
-// DELETE /api/hrms/leaves/:id — Delete Draft (or discard never-submitted draft)
+// DELETE /api/hrms/leaves/:id — Delete Draft / SentBack
 router.delete('/leaves/:id', async (req, res) => {
   try {
     const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
     if (!existing || existing.employeeId !== req.employee.id) {
       return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
-    if (existing.status !== 'Draft') {
+    if (!['Draft', 'SentBack'].includes(existing.status)) {
       return res.status(400).json({
         success: false,
-        message: 'Only Draft requests can be deleted. Use Withdraw for Pending or Cancel for Approved leaves.'
+        message: 'Only Draft or SentBack requests can be deleted. Use Withdraw for Pending or Cancel for Approved leaves.'
       });
     }
 
@@ -506,6 +742,161 @@ router.delete('/leaves/:id', async (req, res) => {
   } catch (err) {
     console.error('[DELETE /api/hrms/leaves/:id]', err);
     res.status(500).json({ success: false, message: 'Failed to delete draft leave.' });
+  }
+});
+
+// POST /api/hrms/compoff/requests — Step 1 of Comp-Off: Request earned credit for holiday / weekend work
+router.post('/compoff/requests', async (req, res) => {
+  try {
+    const { workedDate, workedDateLabel, hours, reason } = req.body || {};
+    const ymd = toYmdDate(workedDate, workedDateLabel);
+    const hrs = Number(hours || 0);
+    if (!ymd || !hrs || !reason?.trim()) {
+      return res.status(400).json({ success: false, message: 'Worked date, hours (>= 4), and reason are required.' });
+    }
+    if (hrs < 4) {
+      return res.status(400).json({ success: false, message: 'Minimum 4 hours worked on a non-working day is required for a 0.5 day Comp-Off credit.' });
+    }
+
+    const dow = new Date(`${ymd}T12:00:00.000Z`).getUTCDay();
+    const optionalIds = await getEmployeeSelectedOptionalHolidayIds(req.employee.id, Number(ymd.slice(0, 4)));
+    const isHoliday = getApplicableHolidays(req.employee.location || 'All Offices', optionalIds).some((h) => h.date === ymd);
+    const isWeeklyOff = WEEKLY_OFF_DAYS.includes(dow);
+    if (!isHoliday && !isWeeklyOff) {
+      return res.status(400).json({
+        success: false,
+        message: `${ymd} is a regular working weekday. Comp-Off can only be earned on a weekly off or holiday.`
+      });
+    }
+
+    const creditDays = hrs >= 8 ? 1.0 : 0.5;
+    const created = await prisma.compOffRequest.create({
+      data: {
+        employeeId: req.employee.id,
+        workedDate: new Date(`${ymd}T12:00:00.000Z`),
+        hours: hrs,
+        creditDays,
+        remainingDays: 0,
+        reason: reason.trim(),
+        status: 'Pending'
+      }
+    });
+
+    res.status(201).json({
+      success: true,
+      data: created,
+      message: `Comp-Off earn request (${creditDays}d for ${hrs}h) submitted for manager approval.`
+    });
+  } catch (err) {
+    console.error('[POST /api/hrms/compoff/requests]', err);
+    res.status(500).json({ success: false, message: 'Failed to submit comp-off earn request.' });
+  }
+});
+
+// POST /api/hrms/wfh/requests — Separate WFH / Remote Work request (marks Attendance WFH without touching Paid Leave)
+router.post('/wfh/requests', async (req, res) => {
+  try {
+    const { startDate, endDate, startDateLabel, endDateLabel, location = 'Home Office', reason } = req.body || {};
+    const startYmd = toYmdDate(startDate, startDateLabel);
+    const endYmd = toYmdDate(endDate, endDateLabel);
+    if (!startYmd || !endYmd || endYmd < startYmd || !reason?.trim()) {
+      return res.status(400).json({ success: false, message: 'Valid WFH dates and reason are required.' });
+    }
+
+    const optionalIds = await getEmployeeSelectedOptionalHolidayIds(req.employee.id, Number(startYmd.slice(0, 4)));
+    const holidaySet = new Set(getApplicableHolidays(req.employee.location || 'All Offices', optionalIds).map((h) => h.date));
+    const workingDates = enumerateYmdDates(startYmd, endYmd).filter((d) => {
+      const dow = new Date(`${d}T12:00:00.000Z`).getUTCDay();
+      return !WEEKLY_OFF_DAYS.includes(dow) && !holidaySet.has(d);
+    });
+
+    if (workingDates.length === 0) {
+      return res.status(400).json({ success: false, message: 'Selected WFH range has 0 working days.' });
+    }
+
+    const wfhAvail = req.employee.wfhBalance ?? LEAVE_TOTAL_QUOTAS.WFH ?? 4;
+    if (wfhAvail < workingDates.length) {
+      return res.status(400).json({
+        success: false,
+        message: `Insufficient WFH quota (${wfhAvail}d remaining, ${workingDates.length}d requested).`
+      });
+    }
+
+    const created = await prisma.wfhRequest.create({
+      data: {
+        employeeId: req.employee.id,
+        startDate: new Date(`${startYmd}T12:00:00.000Z`),
+        endDate: new Date(`${endYmd}T12:00:00.000Z`),
+        days: workingDates.length,
+        location: String(location || 'Home Office').trim(),
+        reason: reason.trim(),
+        status: 'Pending'
+      }
+    });
+
+    res.status(201).json({
+      success: true,
+      data: created,
+      message: `WFH request (${workingDates.length} working day(s)) submitted for approval.`
+    });
+  } catch (err) {
+    console.error('[POST /api/hrms/wfh/requests]', err);
+    res.status(500).json({ success: false, message: 'Failed to submit WFH request.' });
+  }
+});
+
+// GET /api/hrms/team/calendar?from=&to= — Department team leave & WFH availability
+router.get('/team/calendar', async (req, res) => {
+  try {
+    const teammates = await prisma.employee.findMany({
+      where: { department: req.employee.department },
+      select: { id: true, name: true, designation: true, userId: true }
+    });
+    const ids = teammates.map((t) => t.id);
+    const nameMap = new Map(teammates.map((t) => [t.id, t]));
+
+    const [teamLeaves, teamWfhs] = await Promise.all([
+      prisma.leaveRequest.findMany({
+        where: { employeeId: { in: ids }, status: { in: ['Approved', 'Pending', 'CancellationPending'] } },
+        orderBy: { startDate: 'asc' },
+        take: 60
+      }),
+      prisma.wfhRequest.findMany({
+        where: { employeeId: { in: ids }, status: { in: ['Approved', 'Pending'] } },
+        orderBy: { startDate: 'asc' },
+        take: 40
+      })
+    ]);
+
+    const events = [
+      ...teamLeaves.map((l) => ({
+        id: l.id,
+        kind: 'Leave',
+        leaveType: l.leaveType,
+        employeeName: nameMap.get(l.employeeId)?.name || 'Team Member',
+        designation: nameMap.get(l.employeeId)?.designation || '',
+        startDate: l.startDate,
+        endDate: l.endDate,
+        days: l.days,
+        status: l.status
+      })),
+      ...teamWfhs.map((w) => ({
+        id: w.id,
+        kind: 'WFH',
+        leaveType: 'WFH',
+        employeeName: nameMap.get(w.employeeId)?.name || 'Team Member',
+        designation: nameMap.get(w.employeeId)?.designation || '',
+        startDate: w.startDate,
+        endDate: w.endDate,
+        days: w.days,
+        status: w.status
+      }))
+    ];
+
+    res.json({ success: true, data: events });
+  } catch (err) {
+    console.error('[GET /api/hrms/team/calendar]', err);
+    res.status(500).json({ success: false, message: 'Failed to load team calendar.' });
   }
 });
 

@@ -7,9 +7,11 @@ import {
   SHIFT_SCHEDULES,
   OFFICE_COORDS,
   LEAVE_TOTAL_QUOTAS,
+  LEAVE_POLICY_RULES,
   getLeaveBalanceField,
   ensureAllEmployeesHrmsData
 } from '../lib/hrmsSeed.js';
+import { appendLedgerEntry, toUtcYmd } from '../lib/leaveEngine.js';
 
 const router = express.Router();
 
@@ -73,7 +75,10 @@ router.get('/overview', async (req, res) => {
       coursesRaw,
       engagementRaw,
       ticketsRaw,
-      dependentsRaw
+      dependentsRaw,
+      compOffRaw,
+      wfhRaw,
+      ledgerRaw
     ] = await Promise.all([
       prisma.leaveRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.attendanceLog.findMany({ where, orderBy: { createdAt: 'desc' } }),
@@ -83,7 +88,10 @@ router.get('/overview', async (req, res) => {
       prisma.learningCourse.findMany({ where, orderBy: { createdAt: 'asc' } }),
       prisma.engagementItem.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.supportTicket.findMany({ where, orderBy: { createdAt: 'desc' } }),
-      prisma.dependent.findMany({ where, orderBy: { createdAt: 'desc' } })
+      prisma.dependent.findMany({ where, orderBy: { createdAt: 'desc' } }),
+      prisma.compOffRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
+      prisma.wfhRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
+      prisma.leaveLedger.findMany({ where, orderBy: { createdAt: 'desc' }, take: 100 })
     ]);
 
     const safeEmployees = allEmployees.map(sanitizeEmployee);
@@ -98,6 +106,9 @@ router.get('/overview', async (req, res) => {
     const engagement = enrichWithEmployee(engagementRaw, empMap);
     const tickets = enrichWithEmployee(ticketsRaw, empMap);
     const dependents = enrichWithEmployee(dependentsRaw, empMap);
+    const compOffRequests = enrichWithEmployee(compOffRaw, empMap);
+    const wfhRequests = enrichWithEmployee(wfhRaw, empMap);
+    const leaveLedger = enrichWithEmployee(ledgerRaw, empMap);
 
     const recognitions = engagement.filter((e) => e.kind === 'Recognition');
     const surveys = engagement.filter((e) => e.kind === 'Survey');
@@ -118,9 +129,13 @@ router.get('/overview', async (req, res) => {
         employees: safeEmployees,
         holidays: HOLIDAY_CALENDAR,
         leaveQuotas: LEAVE_TOTAL_QUOTAS,
+        leavePolicyRules: LEAVE_POLICY_RULES,
         shifts: SHIFT_SCHEDULES,
         officeCoords: OFFICE_COORDS,
         leaves,
+        compOffRequests,
+        wfhRequests,
+        leaveLedger,
         attendance,
         payslips,
         expenses,
@@ -155,65 +170,347 @@ router.get('/overview', async (req, res) => {
   }
 });
 
-// PATCH /api/hrms/admin/leaves/:id — State-machine decisions:
-// Pending -> Approved (deducted) | Rejected (restored)
-// CancellationPending -> Cancelled (restored) | Approved (rejects cancel, keeps deducted)
-router.patch('/leaves/:id', async (req, res) => {
-  try {
-    const { status } = req.body || {};
-    const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Leave request not found.' });
-    }
+async function processAdminLeaveTransition(existing, status, adminEmail, comment = '') {
+  const allowedNext = {
+    Pending: ['Approved', 'Rejected', 'SentBack'],
+    CancellationPending: ['Cancelled', 'Approved']
+  }[existing.status];
 
-    const allowedNext = {
-      Pending: ['Approved', 'Rejected'],
-      CancellationPending: ['Cancelled', 'Approved']
-    }[existing.status];
+  if (!allowedNext || !allowedNext.includes(status)) {
+    throw { statusCode: 400, message: `Cannot transition leave from ${existing.status} to ${status}.` };
+  }
 
-    if (!allowedNext || !allowedNext.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot transition leave from ${existing.status} to ${status}.`
-      });
-    }
+  const balanceField = getLeaveBalanceField(existing.leaveType);
+  const shouldRestoreBalance =
+    (existing.status === 'Pending' && (status === 'Rejected' || status === 'SentBack')) ||
+    (existing.status === 'CancellationPending' && status === 'Cancelled');
 
-    const balanceField = getLeaveBalanceField(existing.leaveType);
-    const shouldRestoreBalance =
-      (existing.status === 'Pending' && status === 'Rejected') ||
-      (existing.status === 'CancellationPending' && status === 'Cancelled');
+  let nextBalanceState = existing.balanceState || 'Locked';
+  if (status === 'Approved') {
+    nextBalanceState = 'Deducted';
+  } else if (shouldRestoreBalance) {
+    nextBalanceState = 'Restored';
+  }
 
-    let nextBalanceState = existing.balanceState || 'Locked';
-    if (status === 'Approved') {
-      nextBalanceState = 'Deducted';
-    } else if (shouldRestoreBalance) {
-      nextBalanceState = 'Restored';
-    }
-
-    if (balanceField && shouldRestoreBalance) {
-      const emp = await prisma.employee.findUnique({ where: { id: existing.employeeId } });
-      if (emp) {
+  if (shouldRestoreBalance) {
+    const emp = await prisma.employee.findUnique({ where: { id: existing.employeeId } });
+    if (emp) {
+      if (existing.leaveType === 'LOP') {
+        const curLop = emp.lopDaysUsed ?? 0;
+        await prisma.employee.update({
+          where: { id: emp.id },
+          data: { lopDaysUsed: Math.max(0, +(curLop - existing.days).toFixed(2)) }
+        });
+      } else if (balanceField) {
         const currentBal = emp[balanceField] ?? LEAVE_TOTAL_QUOTAS[existing.leaveType] ?? 0;
         await prisma.employee.update({
           where: { id: emp.id },
           data: { [balanceField]: +(currentBal + existing.days).toFixed(2) }
         });
       }
+      await appendLedgerEntry({
+        employeeId: emp.id,
+        leaveType: existing.leaveType,
+        txnType: existing.status === 'CancellationPending' ? 'ADJ' : 'UNLOCK',
+        days: existing.days,
+        refRequestId: existing.id,
+        note:
+          existing.status === 'CancellationPending'
+            ? `Cancellation approved by ${adminEmail} (+${existing.days}d restored)`
+            : `${status} by ${adminEmail} (+${existing.days}d unlocked)${comment ? `: ${comment}` : ''}`
+      });
+    }
+  } else if (existing.status === 'Pending' && status === 'Approved') {
+    await appendLedgerEntry({
+      employeeId: existing.employeeId,
+      leaveType: existing.leaveType,
+      txnType: 'DEBIT',
+      days: -existing.days,
+      refRequestId: existing.id,
+      note: `Approved by ${adminEmail} (${existing.days}d settled from locked balance)`
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const baseSteps = Array.isArray(existing.approvalSteps) && existing.approvalSteps.length > 0
+    ? existing.approvalSteps
+    : [{ level: 'L1 Manager', approverName: existing.approverName || 'Admin', status: 'Pending', actedAt: null, comment: null }];
+
+  const updatedSteps = baseSteps.map((step) => ({
+    ...step,
+    status: status === 'Approved' ? 'Approved' : status,
+    actedAt: nowIso,
+    comment: comment || step.comment || (status === 'Approved' ? 'Approved' : status)
+  }));
+
+  return prisma.leaveRequest.update({
+    where: { id: existing.id },
+    data: {
+      status,
+      balanceState: nextBalanceState,
+      approverComment: comment || existing.approverComment || null,
+      approverName: `Admin (${adminEmail})`,
+      approvalSteps: updatedSteps
+    }
+  });
+}
+
+// PATCH /api/hrms/admin/leaves/:id — State-machine decisions:
+// Pending -> Approved (deducted) | Rejected (restored) | SentBack (restored)
+// CancellationPending -> Cancelled (restored) | Approved (rejects cancel, keeps deducted)
+router.patch('/leaves/:id', async (req, res) => {
+  try {
+    const { status, comment = '' } = req.body || {};
+    const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
 
-    const updated = await prisma.leaveRequest.update({
+    const updated = await processAdminLeaveTransition(existing, status, req.admin.email, String(comment || '').trim());
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    console.error('[PATCH /api/hrms/admin/leaves/:id]', err);
+    res.status(500).json({ success: false, message: 'Failed to update leave status.' });
+  }
+});
+
+// POST /api/hrms/admin/leaves/bulk-approve
+router.post('/leaves/bulk-approve', async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, message: 'Select at least one pending leave request to bulk approve.' });
+    }
+
+    const pendingLeaves = await prisma.leaveRequest.findMany({
+      where: { id: { in: ids }, status: 'Pending' }
+    });
+
+    const updated = [];
+    for (const leave of pendingLeaves) {
+      const resItem = await processAdminLeaveTransition(leave, 'Approved', req.admin.email, 'Bulk approved by Admin');
+      updated.push(resItem);
+    }
+
+    res.json({ success: true, count: updated.length, data: updated, message: `Bulk approved ${updated.length} request(s).` });
+  } catch (err) {
+    console.error('[POST /api/hrms/admin/leaves/bulk-approve]', err);
+    res.status(500).json({ success: false, message: 'Bulk approval failed.' });
+  }
+});
+
+// PATCH /api/hrms/admin/compoff/:id — Approve (credits Comp-Off ledger + 90-day expiry) / Reject
+router.patch('/compoff/:id', async (req, res) => {
+  try {
+    const { status, comment = '' } = req.body || {};
+    if (!['Approved', 'Rejected'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Status must be Approved or Rejected.' });
+    }
+
+    const existing = await prisma.compOffRequest.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.status !== 'Pending') {
+      return res.status(400).json({ success: false, message: 'Pending comp-off request not found.' });
+    }
+
+    const expiresOn = status === 'Approved' ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000) : null;
+    const updated = await prisma.compOffRequest.update({
       where: { id: existing.id },
       data: {
         status,
-        balanceState: nextBalanceState,
-        approverName: `Admin (${req.admin.email})`
+        expiresOn,
+        remainingDays: status === 'Approved' ? existing.creditDays : 0,
+        approverComment: String(comment || '').trim() || null
       }
     });
 
+    if (status === 'Approved') {
+      const emp = await prisma.employee.findUnique({ where: { id: existing.employeeId } });
+      if (emp) {
+        const cur = emp.compOffBalance ?? 0;
+        await prisma.employee.update({
+          where: { id: emp.id },
+          data: { compOffBalance: +(cur + existing.creditDays).toFixed(2) }
+        });
+        await appendLedgerEntry({
+          employeeId: emp.id,
+          leaveType: 'Comp-Off',
+          txnType: 'ACCRUAL',
+          days: existing.creditDays,
+          refRequestId: existing.id,
+          expiresOn,
+          note: `Comp-Off earned for ${toUtcYmd(existing.workedDate)} (${existing.hours}h worked, expires in 90 days)`
+        });
+      }
+    }
+
     res.json({ success: true, data: updated });
   } catch (err) {
-    console.error('[PATCH /api/hrms/admin/leaves/:id]', err);
-    res.status(500).json({ success: false, message: 'Failed to update leave status.' });
+    console.error('[PATCH /api/hrms/admin/compoff/:id]', err);
+    res.status(500).json({ success: false, message: 'Failed to update comp-off request.' });
+  }
+});
+
+// PATCH /api/hrms/admin/wfh/:id — Approve (marks WFH attendance + deducts WFH quota) / Reject
+router.patch('/wfh/:id', async (req, res) => {
+  try {
+    const { status, comment = '' } = req.body || {};
+    if (!['Approved', 'Rejected'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Status must be Approved or Rejected.' });
+    }
+
+    const existing = await prisma.wfhRequest.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.status !== 'Pending') {
+      return res.status(400).json({ success: false, message: 'Pending WFH request not found.' });
+    }
+
+    const updated = await prisma.wfhRequest.update({
+      where: { id: existing.id },
+      data: {
+        status,
+        approverComment: String(comment || '').trim() || null
+      }
+    });
+
+    if (status === 'Approved') {
+      const emp = await prisma.employee.findUnique({ where: { id: existing.employeeId } });
+      if (emp) {
+        const cur = emp.wfhBalance ?? LEAVE_TOTAL_QUOTAS.WFH ?? 4;
+        await prisma.employee.update({
+          where: { id: emp.id },
+          data: { wfhBalance: Math.max(0, +(cur - existing.days).toFixed(2)) }
+        });
+        await appendLedgerEntry({
+          employeeId: emp.id,
+          leaveType: 'WFH',
+          txnType: 'DEBIT',
+          days: -existing.days,
+          refRequestId: existing.id,
+          note: `WFH approved (${existing.days}d at ${existing.location})`
+        });
+        await prisma.attendanceLog.create({
+          data: {
+            employeeId: emp.id,
+            dateLabel: toUtcYmd(existing.startDate),
+            checkInTime: 'Remote (Approved WFH)',
+            checkOutTime: '06:30 PM',
+            status: 'WFH',
+            locationLabel: existing.location || 'Home Office',
+            withinGeoFence: true,
+            regularizationStatus: 'Approved'
+          }
+        });
+      }
+    }
+
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    console.error('[PATCH /api/hrms/admin/wfh/:id]', err);
+    res.status(500).json({ success: false, message: 'Failed to update WFH request.' });
+  }
+});
+
+// POST /api/hrms/admin/leaves/accrual — Trigger monthly accrual OR year-end carry-forward & lapse job
+router.post('/leaves/accrual', async (req, res) => {
+  try {
+    const { mode = 'monthly', periodLabel = new Date().toISOString().slice(0, 7) } = req.body || {};
+    const activeEmployees = await prisma.employee.findMany({ where: { status: 'Active' } });
+    let creditedCount = 0;
+
+    if (mode === 'yearend') {
+      for (const emp of activeEmployees) {
+        for (const lt of ['Annual', 'Planned']) {
+          const rule = LEAVE_POLICY_RULES[lt];
+          const field = getLeaveBalanceField(lt);
+          const cur = emp[field] ?? 0;
+          const carried = Math.min(cur, rule.carryForwardMax || 0);
+          const lapsed = Math.max(0, +(cur - carried).toFixed(2));
+          if (lapsed > 0) {
+            await prisma.employee.update({ where: { id: emp.id }, data: { [field]: carried } });
+            await appendLedgerEntry({
+              employeeId: emp.id,
+              leaveType: lt,
+              txnType: 'LAPSE',
+              days: -lapsed,
+              note: `Year-end lapse (${periodLabel}): carried forward ${carried}d, lapsed ${lapsed}d`
+            });
+          }
+          await appendLedgerEntry({
+            employeeId: emp.id,
+            leaveType: lt,
+            txnType: 'CF',
+            days: carried,
+            note: `Year-end carry-forward into next cycle (${carried}d)`
+          });
+          creditedCount += 1;
+        }
+      }
+      return res.json({ success: true, message: `Year-end carry-forward & lapse completed for ${activeEmployees.length} employees.` });
+    }
+
+    // Monthly accrual: +1.25 Annual & +1.0 Planned capped at maxBalanceCap (idempotent per periodLabel note check)
+    for (const emp of activeEmployees) {
+      for (const lt of ['Annual', 'Planned']) {
+        const rule = LEAVE_POLICY_RULES[lt];
+        const field = getLeaveBalanceField(lt);
+        const cur = emp[field] ?? 0;
+        const noteTag = `Monthly accrual (${periodLabel})`;
+        const exists = await prisma.leaveLedger.findFirst({
+          where: { employeeId: emp.id, leaveType: lt, txnType: 'ACCRUAL', note: noteTag }
+        });
+        if (!exists && cur < (rule.maxBalanceCap || 30)) {
+          const add = Math.min(rule.accrualAmount || 1, +(rule.maxBalanceCap - cur).toFixed(2));
+          if (add > 0) {
+            await prisma.employee.update({ where: { id: emp.id }, data: { [field]: +(cur + add).toFixed(2) } });
+            await appendLedgerEntry({
+              employeeId: emp.id,
+              leaveType: lt,
+              txnType: 'ACCRUAL',
+              days: add,
+              note: noteTag
+            });
+            creditedCount += 1;
+          }
+        }
+      }
+    }
+
+    res.json({ success: true, creditedCount, message: `Monthly accrual (${periodLabel}) processed cleanly (${creditedCount} credits added).` });
+  } catch (err) {
+    console.error('[POST /api/hrms/admin/leaves/accrual]', err);
+    res.status(500).json({ success: false, message: 'Failed to run leave accrual job.' });
+  }
+});
+
+// POST /api/hrms/admin/delegation — Configure out-of-office approval delegation
+router.post('/delegation', async (req, res) => {
+  try {
+    const { employeeId, delegateApproverId, delegateUntil } = req.body || {};
+    if (!employeeId) {
+      return res.status(400).json({ success: false, message: 'Employee is required.' });
+    }
+    let delegateName = null;
+    if (delegateApproverId) {
+      const del = await prisma.employee.findUnique({ where: { id: delegateApproverId }, select: { name: true } });
+      delegateName = del?.name || null;
+    }
+
+    const updated = await prisma.employee.update({
+      where: { id: employeeId },
+      data: {
+        delegateApproverId: delegateApproverId || null,
+        delegateApproverName: delegateName,
+        delegateUntil: delegateApproverId && delegateUntil ? new Date(delegateUntil) : null
+      },
+      select: EMPLOYEE_SUMMARY_SELECT
+    });
+
+    res.json({ success: true, data: sanitizeEmployee(updated), message: delegateName ? `Delegated approvals to ${delegateName}.` : 'Approval delegation cleared.' });
+  } catch (err) {
+    console.error('[POST /api/hrms/admin/delegation]', err);
+    res.status(500).json({ success: false, message: 'Failed to update delegation.' });
   }
 });
 

@@ -10,6 +10,7 @@ export default function OverviewModule({ data, onNavigate }) {
   const {
     employee,
     leaves = [],
+    holidays = [],
     attendance = [],
     payslips = [],
     expenses = [],
@@ -21,8 +22,14 @@ export default function OverviewModule({ data, onNavigate }) {
 
   const totalLeaveAvail =
     (employee?.annualLeaveBalance || 0) +
+    (employee?.plannedLeaveBalance ?? 12) +
     (employee?.sickLeaveBalance || 0) +
     (employee?.casualLeaveBalance || 0);
+
+  const todayStr = new Date().toISOString().split('T')[0];
+  const nextHoliday = holidays
+    .filter((h) => h.date >= todayStr)
+    .sort((a, b) => a.date.localeCompare(b.date))[0] || null;
 
   const latestPayslip = payslips[0] || null;
   const avgOkr = okrs.length
@@ -30,7 +37,6 @@ export default function OverviewModule({ data, onNavigate }) {
     : 0;
   const completedCourses = courses.filter((c) => c.status === 'Completed').length;
   const openTickets = tickets.filter((t) => t.status !== 'Resolved').length;
-  const todayStr = new Date().toISOString().split('T')[0];
   const checkedInToday = attendance.some((a) => a.dateLabel === todayStr);
 
   const shortcuts = [
@@ -135,12 +141,18 @@ export default function OverviewModule({ data, onNavigate }) {
         <div className="col-12 sm:col-6 lg:col-3">
           <div className="hrms-kpi-card h-full flex align-items-center justify-content-between">
             <div>
-              <span className="text-xs font-bold uppercase text-600">LMS &amp; Compliance</span>
-              <div className="text-3xl font-black mt-2 text-900">{completedCourses}/{courses.length}</div>
-              <span className="text-xs text-500 mt-1 block">{openTickets} open helpdesk tickets</span>
+              <span className="text-xs font-bold uppercase text-600">Next Holiday</span>
+              <div className="text-lg font-black mt-2 text-900">
+                {nextHoliday ? nextHoliday.name : 'No upcoming'}
+              </div>
+              <span className="text-xs text-500 mt-1 block">
+                {nextHoliday
+                  ? `${formatJoiningDate(nextHoliday.date)} • ${nextHoliday.kind === 'OPTIONAL' ? 'Optional' : 'Mandatory'}`
+                  : `${completedCourses}/${courses.length} LMS • ${openTickets} open tickets`}
+              </span>
             </div>
             <div className="w-3rem h-3rem border-round-xl flex align-items-center justify-content-center theme-soft-pill">
-              <i className="pi pi-graduation-cap text-xl font-bold" />
+              <i className="pi pi-sun text-xl font-bold" />
             </div>
           </div>
         </div>

@@ -26,37 +26,52 @@ model Employee {
   phone               String?
   managerName         String?   @default("VP of Operations")
   shiftName           String?   @default("General Shift (09:30 AM - 06:30 PM)")
-  bankName            String?
-  bankAccountNumber   String?
-  bankIfsc            String?
-  bankAccountHolder   String?
-  annualLeaveBalance   Float     @default(14)
-  plannedLeaveBalance  Float?    @default(12)
-  sickLeaveBalance     Float     @default(8)
-  casualLeaveBalance   Float     @default(6)
-  maternalLeaveBalance Float?    @default(180)
-  paternalLeaveBalance Float?    @default(15)
-  compOffBalance       Float     @default(2)
-  wfhBalance           Float     @default(4)
-  createdAt           DateTime  @default(now())
+  bankName                String?
+  bankAccountNumber       String?
+  bankIfsc                String?
+  bankAccountHolder       String?
+  annualLeaveBalance      Float     @default(14)
+  plannedLeaveBalance     Float?    @default(12)
+  sickLeaveBalance        Float     @default(8)
+  casualLeaveBalance      Float     @default(6)
+  maternalLeaveBalance    Float?    @default(180)
+  paternalLeaveBalance    Float?    @default(15)
+  bereavementLeaveBalance Float?    @default(5)
+  compOffBalance          Float     @default(2)
+  wfhBalance              Float     @default(4)
+  lopDaysUsed             Float?    @default(0)
+  delegateApproverId      String?
+  delegateApproverName    String?
+  delegateUntil           DateTime?
+  createdAt               DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 }
 
 model LeaveRequest {
   id                  String   @id @default(auto()) @map("_id") @db.ObjectId
   employeeId          String   @db.ObjectId
-  leaveType           String   // Annual | Planned | Sick | Casual | Maternal | Paternal | Comp-Off | WFH
-  daySession          String?  @default("Full Day") // Full Day | First Half | Second Half
+  leaveType           String   // Annual | Planned | Sick | Casual | Maternal | Paternal | Bereavement | Comp-Off | LOP | WFH
+  daySession          String?  @default("Full Day") // Legacy single-session fallback
+  startSession        String?  @default("Full Day") // Full Day | First Half | Second Half
+  endSession          String?  @default("Full Day") // Full Day | First Half | Second Half
   startDate           DateTime
   endDate             DateTime
   days                Float
+  workingDays         Float?
+  calendarDays        Float?
+  sandwichDays        Int?     @default(0)
+  dayBreakdown        Json?    // Per-day session breakdown [{ date, session, dayValue, isWeeklyOff, isHoliday, holidayName, countedAsSandwich }]
   reason              String
+  contactNumber       String?
+  notifyEmails        String[]
   medicalDocumentUrl  String?
   medicalDocumentName String?
-  status              String   @default("Pending") // Draft | Pending | Approved | Rejected | Withdrawn | CancellationPending | Cancelled
+  status              String   @default("Pending") // Draft | Pending | Approved | Rejected | SentBack | Withdrawn | CancellationPending | Cancelled
   balanceState        String?  @default("Locked") // None | Locked | Deducted | Restored
   cancellationReason  String?
+  approverComment     String?
   approverName        String   @default("Department Manager")
+  approvalSteps       Json?    // Multi-level workflow [{ level, approverName, status, actedAt, comment }]
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
@@ -201,6 +216,65 @@ model Dependent {
   coveredInInsurance Boolean   @default(true)
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
+
+  @@index([employeeId])
+}
+
+model LeaveLedger {
+  id            String    @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId    String    @db.ObjectId
+  leaveType     String    // Annual | Planned | Sick | Casual | Maternal | Paternal | Bereavement | Comp-Off | LOP | WFH
+  txnType       String    // OPENING | ACCRUAL | CF | LOCK | UNLOCK | DEBIT | ADJ | LAPSE | ENCASH
+  days          Float     // + for credit/unlock/restore, - for lock/debit/lapse
+  refRequestId  String?
+  effectiveDate DateTime  @default(now())
+  expiresOn     DateTime?
+  note          String
+  createdAt     DateTime  @default(now())
+
+  @@index([employeeId, leaveType])
+}
+
+model EmployeeOptionalHoliday {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId String   @db.ObjectId
+  holidayId  String
+  year       Int      @default(2026)
+  createdAt  DateTime @default(now())
+
+  @@unique([employeeId, holidayId, year])
+  @@index([employeeId])
+}
+
+model CompOffRequest {
+  id              String    @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId      String    @db.ObjectId
+  workedDate      DateTime
+  hours           Float
+  creditDays      Float     // 0.5 or 1.0
+  reason          String
+  status          String    @default("Pending") // Pending | Approved | Rejected
+  expiresOn       DateTime?
+  remainingDays   Float     @default(0)
+  approverComment String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([employeeId])
+}
+
+model WfhRequest {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId      String   @db.ObjectId
+  startDate       DateTime
+  endDate         DateTime
+  days            Float
+  location        String   @default("Home Office")
+  reason          String
+  status          String   @default("Pending") // Pending | Approved | Rejected | Cancelled
+  approverComment String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   @@index([employeeId])
 }

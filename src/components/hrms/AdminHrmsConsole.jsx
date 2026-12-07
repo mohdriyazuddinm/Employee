@@ -9,6 +9,7 @@ import { TabView, TabPanel } from 'primereact/tabview';
 import { Dialog } from 'primereact/dialog';
 import { Rating } from 'primereact/rating';
 import { Dropdown } from 'primereact/dropdown';
+import { Calendar } from 'primereact/calendar';
 import { InputTextarea } from 'primereact/inputtextarea';
 import { Image } from 'primereact/image';
 import { Message } from 'primereact/message';
@@ -16,6 +17,11 @@ import { ProgressSpinner } from 'primereact/progressspinner';
 import DirectoryOrgModule from './DirectoryOrgModule.jsx';
 import {
   adminUpdateLeaveStatus,
+  adminBulkApproveLeaves,
+  adminUpdateCompOffStatus,
+  adminUpdateWfhStatus,
+  adminRunLeaveAccrual,
+  adminSetLeaveDelegation,
   adminUpdateAttendanceStatus,
   adminUpdateExpenseStatus,
   adminUpdateOkrReview,
@@ -75,6 +81,12 @@ export default function AdminHrmsConsole({
   const [reviewStatus, setReviewStatus] = useState('On Track');
   const [reviewFeedback, setReviewFeedback] = useState('');
   const [savingReview, setSavingReview] = useState(false);
+  const [selectedLeaves, setSelectedLeaves] = useState([]);
+  const [commentDialog, setCommentDialog] = useState(null);
+  const [decisionComment, setDecisionComment] = useState('');
+  const [delegationEmpId, setDelegationEmpId] = useState(null);
+  const [delegateTargetId, setDelegateTargetId] = useState(null);
+  const [delegateUntil, setDelegateUntil] = useState(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
 
   if (loading && !hrmsData) {
     return (
@@ -96,6 +108,9 @@ export default function AdminHrmsConsole({
 
   const employees = hrmsData?.employees || [];
   const leaves = hrmsData?.leaves || [];
+  const compOffRequests = hrmsData?.compOffRequests || [];
+  const wfhRequests = hrmsData?.wfhRequests || [];
+  const leaveLedger = hrmsData?.leaveLedger || [];
   const attendance = hrmsData?.attendance || [];
   const payslips = hrmsData?.payslips || [];
   const expenses = hrmsData?.expenses || [];
@@ -238,65 +253,135 @@ export default function AdminHrmsConsole({
   }
 
   // ------------------------------------------------------------------
-  // SECTION: LEAVE & WFH (ALL EMPLOYEES)
+  // SECTION: LEAVE, COMP-OFF, WFH, LEDGER & POLICY ENGINE (ALL EMPLOYEES)
   // ------------------------------------------------------------------
   if (activeSection === 'leave') {
+    const pendingSelectableIds = selectedLeaves.filter((l) => l.status === 'Pending').map((l) => l.id);
+
+    const handleDecisionWithComment = async (e) => {
+      e.preventDefault();
+      if (!commentDialog || !decisionComment.trim()) return;
+      const { row, nextStatus } = commentDialog;
+      await runAction(
+        row.id,
+        () => adminUpdateLeaveStatus(row.id, nextStatus, decisionComment.trim()),
+        `${row.employeeName}'s leave marked ${nextStatus}.`
+      );
+      setCommentDialog(null);
+      setDecisionComment('');
+    };
+
+    const handleBulkApprove = async () => {
+      if (pendingSelectableIds.length === 0) return;
+      await runAction(
+        'bulk-approve',
+        () => adminBulkApproveLeaves(pendingSelectableIds),
+        `Bulk approved ${pendingSelectableIds.length} pending request(s).`
+      );
+      setSelectedLeaves([]);
+    };
+
+    const handleSaveDelegation = async (clear = false) => {
+      if (!delegationEmpId) return;
+      await runAction(
+        'delegation',
+        () =>
+          adminSetLeaveDelegation({
+            employeeId: delegationEmpId,
+            delegateApproverId: clear ? null : delegateTargetId,
+            delegateUntil: clear ? null : delegateUntil?.toISOString()
+          }),
+        clear ? 'Approval delegation cleared.' : 'Approval delegation updated.'
+      );
+    };
+
     return (
       <div className="flex flex-column gap-4 animate-fade-up">
-        <div className="hrms-page-banner">
+        <div className="hrms-page-banner flex flex-wrap justify-content-between align-items-center gap-3">
           <div className="flex align-items-center gap-3">
             <div className="hrms-banner-icon"><i className="pi pi-calendar-times text-xl" /></div>
             <div>
-              <h2 className="m-0 text-2xl font-black text-900">All Employee Leave &amp; WFH Requests</h2>
-              <p className="m-0 text-xs text-600 mt-1">View Total vs Available balances, medical docs, half-day sessions &amp; approve or reject requests</p>
+              <h2 className="m-0 text-2xl font-black text-900">Leave, Comp-Off, WFH &amp; Ledger Control</h2>
+              <p className="m-0 text-xs text-600 mt-1">
+                Bulk approve, send back with comments, credit Comp-Off (90d expiry), approve WFH attendance &amp; run accruals
+              </p>
             </div>
           </div>
-          <Tag
-            value={`${leaves.filter((l) => l.status === 'Pending' || l.status === 'CancellationPending').length} Action Needed`}
-            severity="warning"
-          />
+          <div className="flex flex-wrap align-items-center gap-2">
+            {pendingSelectableIds.length > 0 && (
+              <Button
+                label={`Bulk Approve (${pendingSelectableIds.length})`}
+                icon="pi pi-check-square"
+                size="small"
+                severity="success"
+                loading={busyId === 'bulk-approve'}
+                onClick={handleBulkApprove}
+              />
+            )}
+            <Tag
+              value={`${leaves.filter((l) => l.status === 'Pending' || l.status === 'CancellationPending').length} Leave • ${compOffRequests.filter((c) => c.status === 'Pending').length} Comp-Off • ${wfhRequests.filter((w) => w.status === 'Pending').length} WFH`}
+              severity="warning"
+            />
+          </div>
         </div>
 
         <div className="hrms-card p-4">
           <TabView>
-            <TabPanel header={`Leave & WFH Requests (${leaves.length})`} leftIcon="pi pi-inbox mr-2">
-              <DataTable value={leaves} loading={loading} paginator={leaves.length > 8} rows={8} stripedRows responsiveLayout="scroll" emptyMessage="No leave requests found.">
+            <TabPanel header={`Leave Requests (${leaves.length})`} leftIcon="pi pi-inbox mr-2">
+              <DataTable
+                value={leaves}
+                selection={selectedLeaves}
+                onSelectionChange={(e) => setSelectedLeaves(e.value)}
+                dataKey="id"
+                loading={loading}
+                paginator={leaves.length > 8}
+                rows={8}
+                stripedRows
+                responsiveLayout="scroll"
+                emptyMessage="No leave requests found."
+              >
+                <Column selectionMode="multiple" headerStyle={{ width: '3rem' }} />
                 <Column header="Employee" body={(r) => <EmployeeCell row={r} />} />
                 <Column
                   field="leaveType"
-                  header="Type & Session"
+                  header="Type & Sessions"
                   body={(r) => (
                     <div className="flex flex-column align-items-start gap-1">
                       <Tag value={r.leaveType} severity="info" />
-                      <span className="text-xs text-500 font-semibold">{r.daySession || 'Full Day'}</span>
+                      <span className="text-xs text-500 font-semibold">
+                        {r.startSession || r.daySession || 'Full Day'}
+                        {r.endSession && r.endSession !== (r.startSession || r.daySession) ? ` → ${r.endSession}` : ''}
+                      </span>
                     </div>
                   )}
                 />
                 <Column header="Period" body={(r) => <span className="white-space-nowrap">{formatJoiningDate(r.startDate)} – {formatJoiningDate(r.endDate)}</span>} />
-                <Column field="days" header="Days" body={(r) => <strong className="white-space-nowrap">{r.days} d</strong>} />
                 <Column
-                  field="reason"
-                  header="Reason"
+                  field="days"
+                  header="Days"
                   body={(r) => (
                     <div className="flex flex-column gap-1">
-                      <span>{r.reason}</span>
-                      {r.cancellationReason && (
-                        <span className="text-xs text-orange-700 font-medium">Cancel note: {r.cancellationReason}</span>
-                      )}
+                      <strong className="white-space-nowrap">{r.days} d</strong>
+                      {r.sandwichDays > 0 && <span className="text-xs text-orange-600">+{r.sandwichDays} sandwich</span>}
                     </div>
                   )}
                 />
                 <Column
-                  header="Medical Doc"
+                  field="reason"
+                  header="Reason & Notes"
+                  body={(r) => (
+                    <div className="flex flex-column gap-1">
+                      <span>{r.reason}</span>
+                      {r.approverComment && <span className="text-xs text-blue-700 font-medium">Admin: {r.approverComment}</span>}
+                      {r.cancellationReason && <span className="text-xs text-orange-700 font-medium">Cancel: {r.cancellationReason}</span>}
+                    </div>
+                  )}
+                />
+                <Column
+                  header="Doc"
                   body={(r) =>
                     r.medicalDocumentUrl ? (
-                      <a
-                        href={r.medicalDocumentUrl}
-                        download={r.medicalDocumentName || 'medical-document'}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs font-bold theme-accent-text white-space-nowrap"
-                      >
+                      <a href={r.medicalDocumentUrl} download={r.medicalDocumentName || 'medical-document'} target="_blank" rel="noreferrer" className="text-xs font-bold theme-accent-text white-space-nowrap">
                         <i className="pi pi-file-pdf mr-1" />View Doc
                       </a>
                     ) : (
@@ -314,7 +399,7 @@ export default function AdminHrmsConsole({
                   body={(r) => {
                     if (r.status === 'Pending') {
                       return (
-                        <div className="flex gap-2 white-space-nowrap">
+                        <div className="flex flex-wrap gap-1 white-space-nowrap">
                           <Button
                             label="Approve"
                             icon="pi pi-check"
@@ -322,7 +407,19 @@ export default function AdminHrmsConsole({
                             severity="success"
                             outlined
                             disabled={busyId === r.id}
-                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Approved'), `Approved ${r.employeeName}'s leave (balance deducted).`)}
+                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Approved', 'Approved by Admin'), `Approved ${r.employeeName}'s leave.`)}
+                          />
+                          <Button
+                            label="Send Back"
+                            icon="pi pi-reply"
+                            size="small"
+                            severity="warning"
+                            outlined
+                            disabled={busyId === r.id}
+                            onClick={() => {
+                              setCommentDialog({ row: r, nextStatus: 'SentBack', label: 'Send Back for Revision' });
+                              setDecisionComment('');
+                            }}
                           />
                           <Button
                             label="Reject"
@@ -331,7 +428,10 @@ export default function AdminHrmsConsole({
                             severity="danger"
                             outlined
                             disabled={busyId === r.id}
-                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Rejected'), `Rejected ${r.employeeName}'s leave & restored locked balance.`)}
+                            onClick={() => {
+                              setCommentDialog({ row: r, nextStatus: 'Rejected', label: 'Reject Leave Request' });
+                              setDecisionComment('');
+                            }}
                           />
                         </div>
                       );
@@ -346,7 +446,7 @@ export default function AdminHrmsConsole({
                             severity="info"
                             outlined
                             disabled={busyId === r.id}
-                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Cancelled'), `Approved cancellation for ${r.employeeName} & restored balance.`)}
+                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Cancelled', 'Cancellation approved'), `Approved cancellation for ${r.employeeName} & restored balance.`)}
                           />
                           <Button
                             label="Reject Cancel"
@@ -355,7 +455,7 @@ export default function AdminHrmsConsole({
                             severity="warning"
                             outlined
                             disabled={busyId === r.id}
-                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Approved'), `Rejected cancellation; ${r.employeeName}'s leave remains Approved.`)}
+                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Approved', 'Cancellation rejected'), `Rejected cancellation; ${r.employeeName}'s leave remains Approved.`)}
                           />
                         </div>
                       );
@@ -363,7 +463,7 @@ export default function AdminHrmsConsole({
                     const note =
                       r.status === 'Approved'
                         ? 'Balance Deducted'
-                        : r.status === 'Rejected' || r.status === 'Withdrawn' || r.status === 'Cancelled'
+                        : r.status === 'Rejected' || r.status === 'Withdrawn' || r.status === 'Cancelled' || r.status === 'SentBack'
                         ? 'Balance Restored'
                         : 'Final';
                     return <span className="text-xs text-500 white-space-nowrap">{note}</span>;
@@ -372,21 +472,194 @@ export default function AdminHrmsConsole({
               </DataTable>
             </TabPanel>
 
-            <TabPanel header={`Employee Leave Balances (${employees.length})`} leftIcon="pi pi-wallet mr-2">
+            <TabPanel header={`Comp-Off Earn (${compOffRequests.length})`} leftIcon="pi pi-clock mr-2">
+              <DataTable value={compOffRequests} paginator={compOffRequests.length > 8} rows={8} stripedRows responsiveLayout="scroll" emptyMessage="No comp-off requests.">
+                <Column header="Employee" body={(r) => <EmployeeCell row={r} />} />
+                <Column header="Worked Date" body={(r) => formatJoiningDate(r.workedDate)} />
+                <Column field="hours" header="Hours" body={(r) => `${r.hours}h`} />
+                <Column field="creditDays" header="Credit" body={(r) => <strong>+{r.creditDays} d</strong>} />
+                <Column field="reason" header="Reason" />
+                <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={leaveStatusSeverity(r.status)} />} />
+                <Column
+                  header="Decision"
+                  body={(r) =>
+                    r.status === 'Pending' ? (
+                      <div className="flex gap-2">
+                        <Button
+                          label="Credit + Approve"
+                          icon="pi pi-check"
+                          size="small"
+                          severity="success"
+                          outlined
+                          disabled={busyId === r.id}
+                          onClick={() => runAction(r.id, () => adminUpdateCompOffStatus(r.id, 'Approved'), `Credited +${r.creditDays}d Comp-Off to ${r.employeeName}.`)}
+                        />
+                        <Button
+                          label="Reject"
+                          icon="pi pi-times"
+                          size="small"
+                          severity="danger"
+                          outlined
+                          disabled={busyId === r.id}
+                          onClick={() => runAction(r.id, () => adminUpdateCompOffStatus(r.id, 'Rejected'), 'Rejected comp-off request.')}
+                        />
+                      </div>
+                    ) : (
+                      <span className="text-xs text-500">{r.expiresOn ? `Expires ${formatJoiningDate(r.expiresOn)}` : r.status}</span>
+                    )
+                  }
+                />
+              </DataTable>
+            </TabPanel>
+
+            <TabPanel header={`WFH Requests (${wfhRequests.length})`} leftIcon="pi pi-home mr-2">
+              <DataTable value={wfhRequests} paginator={wfhRequests.length > 8} rows={8} stripedRows responsiveLayout="scroll" emptyMessage="No WFH requests.">
+                <Column header="Employee" body={(r) => <EmployeeCell row={r} />} />
+                <Column header="Dates" body={(r) => <span className="white-space-nowrap">{formatJoiningDate(r.startDate)} → {formatJoiningDate(r.endDate)}</span>} />
+                <Column field="days" header="Days" body={(r) => <strong>{r.days} d</strong>} />
+                <Column field="location" header="Location" />
+                <Column field="reason" header="Reason" />
+                <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={leaveStatusSeverity(r.status)} />} />
+                <Column
+                  header="Decision"
+                  body={(r) =>
+                    r.status === 'Pending' ? (
+                      <div className="flex gap-2">
+                        <Button
+                          label="Approve WFH"
+                          icon="pi pi-check"
+                          size="small"
+                          severity="success"
+                          outlined
+                          disabled={busyId === r.id}
+                          onClick={() => runAction(r.id, () => adminUpdateWfhStatus(r.id, 'Approved'), 'Approved WFH & logged remote attendance.')}
+                        />
+                        <Button
+                          label="Reject"
+                          icon="pi pi-times"
+                          size="small"
+                          severity="danger"
+                          outlined
+                          disabled={busyId === r.id}
+                          onClick={() => runAction(r.id, () => adminUpdateWfhStatus(r.id, 'Rejected'), 'Rejected WFH request.')}
+                        />
+                      </div>
+                    ) : (
+                      <span className="text-xs text-500">{r.status}</span>
+                    )
+                  }
+                />
+              </DataTable>
+            </TabPanel>
+
+            <TabPanel header={`Balances & Accrual Jobs (${employees.length})`} leftIcon="pi pi-wallet mr-2">
+              <div className="flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <span className="text-xs text-600">Run monthly accruals (+1.25 Annual, +1.0 Planned up to cap) or year-end carry-forward/lapse jobs:</span>
+                <div className="flex gap-2">
+                  <Button
+                    label="Run Monthly Accrual"
+                    icon="pi pi-plus-circle"
+                    size="small"
+                    outlined
+                    loading={busyId === 'accrual-monthly'}
+                    onClick={() => runAction('accrual-monthly', () => adminRunLeaveAccrual('monthly'), 'Monthly accrual ledger job completed.')}
+                  />
+                  <Button
+                    label="Run Year-End CF / Lapse"
+                    icon="pi pi-sync"
+                    size="small"
+                    outlined
+                    severity="warning"
+                    loading={busyId === 'accrual-yearend'}
+                    onClick={() => runAction('accrual-yearend', () => adminRunLeaveAccrual('yearend'), 'Year-end carry-forward & lapse job completed.')}
+                  />
+                </div>
+              </div>
               <DataTable value={employees} paginator={employees.length > 8} rows={8} stripedRows responsiveLayout="scroll">
                 <Column header="Employee" body={(e) => <EmployeeCell row={{ employeeName: e.name, employeeDepartment: e.department, employeeUserId: e.userId, employeePhotoUrl: e.photoUrl }} />} />
                 <Column header="Annual" body={(e) => <span className="white-space-nowrap"><strong>{e.annualLeaveBalance ?? 14}</strong> / 14 d</span>} />
                 <Column header="Planned" body={(e) => <span className="white-space-nowrap"><strong>{e.plannedLeaveBalance ?? 12}</strong> / 12 d</span>} />
                 <Column header="Sick" body={(e) => <span className="white-space-nowrap"><strong>{e.sickLeaveBalance ?? 8}</strong> / 8 d</span>} />
                 <Column header="Casual" body={(e) => <span className="white-space-nowrap"><strong>{e.casualLeaveBalance ?? 6}</strong> / 6 d</span>} />
-                <Column header="Maternal" body={(e) => <span className="white-space-nowrap"><strong>{e.maternalLeaveBalance ?? 180}</strong> / 180 d</span>} />
-                <Column header="Paternal" body={(e) => <span className="white-space-nowrap"><strong>{e.paternalLeaveBalance ?? 15}</strong> / 15 d</span>} />
+                <Column header="Bereav." body={(e) => <span className="white-space-nowrap"><strong>{e.bereavementLeaveBalance ?? 5}</strong> / 5 d</span>} />
                 <Column header="Comp-Off" body={(e) => <span className="white-space-nowrap"><strong>{e.compOffBalance ?? 2}</strong> / 2 d</span>} />
                 <Column header="WFH" body={(e) => <Tag value={`${e.wfhBalance ?? 4} / 4 d`} severity="info" />} />
+                <Column header="LOP Used" body={(e) => <span>{e.lopDaysUsed ?? 0} d</span>} />
+              </DataTable>
+            </TabPanel>
+
+            <TabPanel header="Ledger & Delegation" leftIcon="pi pi-sitemap mr-2">
+              <div className="surface-100 p-3 border-round-xl mb-3">
+                <div className="text-sm font-bold text-900 mb-2">Out-of-Office Approval Delegation</div>
+                <div className="grid align-items-end">
+                  <div className="col-12 md:col-4">
+                    <label className="text-xs font-bold block mb-1">Approver / Employee</label>
+                    <Dropdown
+                      value={delegationEmpId}
+                      options={employees.map((e) => ({ label: `${e.name} (${e.department})`, value: e.id }))}
+                      onChange={(e) => setDelegationEmpId(e.value)}
+                      placeholder="Select manager..."
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="col-12 md:col-3">
+                    <label className="text-xs font-bold block mb-1">Delegate To</label>
+                    <Dropdown
+                      value={delegateTargetId}
+                      options={employees.filter((e) => e.id !== delegationEmpId).map((e) => ({ label: e.name, value: e.id }))}
+                      onChange={(e) => setDelegateTargetId(e.value)}
+                      placeholder="Select delegate..."
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="col-12 md:col-2">
+                    <label className="text-xs font-bold block mb-1">Until Date</label>
+                    <Calendar value={delegateUntil} onChange={(e) => setDelegateUntil(e.value)} dateFormat="M dd, yy" className="w-full" />
+                  </div>
+                  <div className="col-12 md:col-3 flex gap-2">
+                    <Button label="Set Delegate" size="small" className="btn-primary-emerald" disabled={!delegationEmpId || !delegateTargetId || busyId === 'delegation'} onClick={() => handleSaveDelegation(false)} />
+                    <Button label="Clear" size="small" outlined severity="secondary" disabled={!delegationEmpId || busyId === 'delegation'} onClick={() => handleSaveDelegation(true)} />
+                  </div>
+                </div>
+              </div>
+              <DataTable value={leaveLedger} paginator={leaveLedger.length > 8} rows={8} stripedRows responsiveLayout="scroll" emptyMessage="No ledger events yet.">
+                <Column header="Employee" body={(r) => <EmployeeCell row={r} />} />
+                <Column field="leaveType" header="Type" body={(r) => <Tag value={r.leaveType} severity="info" />} />
+                <Column field="txnType" header="Txn" body={(r) => <Tag value={r.txnType} />} />
+                <Column field="days" header="Days" body={(r) => <strong className={r.days >= 0 ? 'text-green-700' : 'text-red-600'}>{r.days >= 0 ? `+${r.days}` : r.days} d</strong>} />
+                <Column field="note" header="Audit Note" />
               </DataTable>
             </TabPanel>
           </TabView>
         </div>
+
+        {/* MANDATORY COMMENT DIALOG FOR REJECT / SEND BACK */}
+        <Dialog
+          visible={Boolean(commentDialog)}
+          onHide={() => setCommentDialog(null)}
+          header={commentDialog?.label || 'Decision Comment Required'}
+          style={{ width: '440px', maxWidth: '94vw' }}
+          modal
+        >
+          <form onSubmit={handleDecisionWithComment} className="flex flex-column gap-3 pt-2">
+            <Message severity="warn" className="w-full text-xs" text="A clear comment is required so the employee knows why their leave was rejected or sent back." />
+            <div className="flex flex-column gap-2">
+              <label className="text-xs font-bold text-800">Approver Comment *</label>
+              <InputTextarea value={decisionComment} onChange={(e) => setDecisionComment(e.target.value)} rows={3} required placeholder="Enter reason or requested changes..." className="w-full custom-input" />
+            </div>
+            <div className="flex justify-content-end gap-2">
+              <Button type="button" label="Cancel" text severity="secondary" onClick={() => setCommentDialog(null)} />
+              <Button
+                type="submit"
+                label="Confirm Decision"
+                icon="pi pi-check"
+                severity={commentDialog?.nextStatus === 'Rejected' ? 'danger' : 'warning'}
+                disabled={!decisionComment.trim() || Boolean(busyId)}
+                className="p-button-sm"
+              />
+            </div>
+          </form>
+        </Dialog>
       </div>
     );
   }

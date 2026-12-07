@@ -1,12 +1,21 @@
 import prisma from './prisma.js';
 
 export const HOLIDAY_CALENDAR = [
-  { id: 'h1', date: '2026-12-25', day: 'Friday', name: 'Christmas Day', type: 'Public Holiday', location: 'All Offices' },
-  { id: 'h2', date: '2027-01-01', day: 'Friday', name: 'New Year\'s Day', type: 'Public Holiday', location: 'All Offices' },
-  { id: 'h3', date: '2027-01-14', day: 'Thursday', name: 'Sankranti / Pongal', type: 'Regional Holiday', location: 'Hyderabad HQ' },
-  { id: 'h4', date: '2027-01-26', day: 'Tuesday', name: 'Republic Day', type: 'National Holiday', location: 'All Offices' },
-  { id: 'h5', date: '2027-03-04', day: 'Thursday', name: 'Holi Festival', type: 'Public Holiday', location: 'All Offices' },
-  { id: 'h6', date: '2027-03-20', day: 'Saturday', name: 'Eid-ul-Fitr', type: 'Optional / Cultural', location: 'All Offices' }
+  { id: 'h1', date: '2026-12-25', day: 'Friday', name: 'Christmas Day', type: 'Public Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
+  { id: 'h2', date: '2027-01-01', day: 'Friday', name: 'New Year\'s Day', type: 'Public Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
+  { id: 'h3', date: '2027-01-14', day: 'Thursday', name: 'Sankranti / Pongal', type: 'Regional Holiday', kind: 'MANDATORY', location: 'Hyderabad HQ', recurring: true },
+  { id: 'h4', date: '2027-01-26', day: 'Tuesday', name: 'Republic Day', type: 'National Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
+  { id: 'h5', date: '2027-03-04', day: 'Thursday', name: 'Holi Festival', type: 'Public Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
+  { id: 'h6', date: '2027-03-20', day: 'Saturday', name: 'Eid-ul-Fitr', type: 'Optional / Cultural', kind: 'OPTIONAL', location: 'All Offices', recurring: true },
+  { id: 'h7', date: '2026-12-26', day: 'Saturday', name: 'Boxing Day (Optional)', type: 'Optional / Cultural', kind: 'OPTIONAL', location: 'All Offices', recurring: true },
+  { id: 'h8', date: '2027-04-14', day: 'Wednesday', name: 'Ambedkar Jayanti / Vishu', type: 'Optional / Cultural', kind: 'OPTIONAL', location: 'All Offices', recurring: true },
+  { id: 'h9', date: '2027-05-01', day: 'Saturday', name: 'May Day / Labour Day', type: 'Regional Holiday', kind: 'MANDATORY', location: 'Bengaluru', recurring: true }
+];
+
+export const OPTIONAL_HOLIDAY_QUOTA = 2;
+export const WEEKLY_OFF_DAYS = [0, 6]; // Sunday (0), Saturday (6)
+export const BLACKOUT_PERIODS = [
+  { id: 'bp1', name: 'FY Financial Closing Freeze', startDate: '2027-03-29', endDate: '2027-03-31' }
 ];
 
 export const SHIFT_SCHEDULES = [
@@ -24,8 +33,194 @@ export const LEAVE_TOTAL_QUOTAS = {
   Casual: 6,
   Maternal: 180,
   Paternal: 15,
+  Bereavement: 5,
   'Comp-Off': 2,
+  LOP: 0,
   WFH: 4
+};
+
+export const LEAVE_POLICY_RULES = {
+  Annual: {
+    code: 'EL',
+    name: 'Annual / Earned Leave',
+    isPaid: true,
+    accrualType: 'Monthly (Pro-rata)',
+    accrualAmount: 1.25,
+    cycle: 'Calendar Year',
+    carryForwardMax: 6,
+    encashMax: 5,
+    maxBalanceCap: 30,
+    negativeAllowed: false,
+    minNoticeDays: 3,
+    maxConsecutiveDays: 15,
+    backdateLimitDays: 7,
+    sandwichRule: true,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 5
+  },
+  Planned: {
+    code: 'PL',
+    name: 'Planned Leave',
+    isPaid: true,
+    accrualType: 'Monthly',
+    accrualAmount: 1,
+    cycle: 'Calendar Year',
+    carryForwardMax: 4,
+    encashMax: 0,
+    maxBalanceCap: 16,
+    negativeAllowed: false,
+    minNoticeDays: 2,
+    maxConsecutiveDays: 10,
+    backdateLimitDays: 7,
+    sandwichRule: false,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 5
+  },
+  Sick: {
+    code: 'SL',
+    name: 'Sick Leave',
+    isPaid: true,
+    accrualType: 'Upfront',
+    accrualAmount: 8,
+    cycle: 'Calendar Year',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 8,
+    negativeAllowed: false,
+    minNoticeDays: 0,
+    maxConsecutiveDays: 8,
+    backdateLimitDays: 14,
+    sandwichRule: false,
+    requiresDocAfterDays: 2,
+    hrThresholdDays: 5
+  },
+  Casual: {
+    code: 'CL',
+    name: 'Casual Leave',
+    isPaid: true,
+    accrualType: 'Quarterly',
+    accrualAmount: 1.5,
+    cycle: 'Calendar Year',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 6,
+    negativeAllowed: false,
+    minNoticeDays: 0,
+    maxConsecutiveDays: 3,
+    backdateLimitDays: 7,
+    sandwichRule: false,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 5
+  },
+  Maternal: {
+    code: 'ML',
+    name: 'Maternity Leave',
+    isPaid: true,
+    accrualType: 'Event-Based',
+    accrualAmount: 180,
+    cycle: 'Per Event',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 180,
+    negativeAllowed: false,
+    minNoticeDays: 15,
+    maxConsecutiveDays: 180,
+    backdateLimitDays: 0,
+    sandwichRule: true,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 0,
+    hrApprovalRequired: true
+  },
+  Paternal: {
+    code: 'PTL',
+    name: 'Paternity Leave',
+    isPaid: true,
+    accrualType: 'Event-Based',
+    accrualAmount: 15,
+    cycle: 'Per Event',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 15,
+    negativeAllowed: false,
+    minNoticeDays: 7,
+    maxConsecutiveDays: 15,
+    backdateLimitDays: 7,
+    sandwichRule: false,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 5
+  },
+  Bereavement: {
+    code: 'BL',
+    name: 'Bereavement Leave',
+    isPaid: true,
+    accrualType: 'Upfront',
+    accrualAmount: 5,
+    cycle: 'Calendar Year',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 5,
+    negativeAllowed: false,
+    minNoticeDays: 0,
+    maxConsecutiveDays: 5,
+    backdateLimitDays: 14,
+    sandwichRule: false,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 5
+  },
+  'Comp-Off': {
+    code: 'CO',
+    name: 'Compensatory Off',
+    isPaid: true,
+    accrualType: 'Earned (90-Day Expiry FIFO)',
+    accrualAmount: 0,
+    cycle: 'Rolling 90 Days',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 10,
+    negativeAllowed: false,
+    minNoticeDays: 0,
+    maxConsecutiveDays: 5,
+    backdateLimitDays: 7,
+    sandwichRule: false,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 5
+  },
+  LOP: {
+    code: 'LOP',
+    name: 'Loss of Pay (Unpaid)',
+    isPaid: false,
+    accrualType: 'Unpaid / On-Demand',
+    accrualAmount: 0,
+    cycle: 'Calendar Year',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 999,
+    negativeAllowed: true,
+    minNoticeDays: 0,
+    maxConsecutiveDays: 30,
+    backdateLimitDays: 14,
+    sandwichRule: false,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 3
+  },
+  WFH: {
+    code: 'WFH',
+    name: 'Work From Home Quota',
+    isPaid: true,
+    accrualType: 'Monthly',
+    accrualAmount: 4,
+    cycle: 'Calendar Year',
+    carryForwardMax: 0,
+    encashMax: 0,
+    maxBalanceCap: 12,
+    negativeAllowed: false,
+    minNoticeDays: 0,
+    maxConsecutiveDays: 5,
+    backdateLimitDays: 3,
+    sandwichRule: false,
+    requiresDocAfterDays: null,
+    hrThresholdDays: 5
+  }
 };
 
 const BALANCE_FIELD_MAP = {
@@ -35,6 +230,7 @@ const BALANCE_FIELD_MAP = {
   Casual: 'casualLeaveBalance',
   Maternal: 'maternalLeaveBalance',
   Paternal: 'paternalLeaveBalance',
+  Bereavement: 'bereavementLeaveBalance',
   'Comp-Off': 'compOffBalance',
   WFH: 'wfhBalance'
 };
@@ -43,8 +239,23 @@ export function getLeaveBalanceField(leaveType) {
   return BALANCE_FIELD_MAP[leaveType] || null;
 }
 
-export function findOverlappingHoliday(startYmd, endYmd) {
-  return HOLIDAY_CALENDAR.find((h) => h.date >= startYmd && h.date <= endYmd) || null;
+export function getApplicableHolidays(employeeLocation = 'All Offices', selectedOptionalIds = []) {
+  const loc = String(employeeLocation || 'All Offices').toLowerCase();
+  const optionalSet = new Set(selectedOptionalIds || []);
+  return HOLIDAY_CALENDAR.filter((h) => {
+    const hLoc = String(h.location || 'All Offices').toLowerCase();
+    const locationMatches = hLoc === 'all offices' || loc.includes(hLoc) || hLoc.includes(loc);
+    if (!locationMatches) return false;
+    if (h.kind === 'OPTIONAL') {
+      return optionalSet.has(h.id);
+    }
+    return true;
+  });
+}
+
+export function findOverlappingHoliday(startYmd, endYmd, employeeLocation = 'All Offices', selectedOptionalIds = []) {
+  const activeHolidays = getApplicableHolidays(employeeLocation, selectedOptionalIds);
+  return activeHolidays.find((h) => h.date >= startYmd && h.date <= endYmd) || null;
 }
 
 export const LEAVE_CANCELLATION_POLICY = {
@@ -105,7 +316,8 @@ export async function ensureEmployeeHrmsData(employee) {
     okrCount,
     courseCount,
     engagementCount,
-    ticketCount
+    ticketCount,
+    ledgerCount
   ] = await Promise.all([
     prisma.leaveRequest.count({ where: { employeeId } }),
     prisma.attendanceLog.count({ where: { employeeId } }),
@@ -114,10 +326,22 @@ export async function ensureEmployeeHrmsData(employee) {
     prisma.goalOkr.count({ where: { employeeId } }),
     prisma.learningCourse.count({ where: { employeeId } }),
     prisma.engagementItem.count({ where: { employeeId } }),
-    prisma.supportTicket.count({ where: { employeeId } })
+    prisma.supportTicket.count({ where: { employeeId } }),
+    prisma.leaveLedger.count({ where: { employeeId } })
   ]);
 
   const tasks = [];
+
+  if (ledgerCount === 0) {
+    const ledgerRows = Object.entries(BALANCE_FIELD_MAP).map(([lt, field]) => ({
+      employeeId,
+      leaveType: lt,
+      txnType: 'OPENING',
+      days: employee[field] ?? LEAVE_TOTAL_QUOTAS[lt] ?? 0,
+      note: `Opening cycle entitlement (${LEAVE_POLICY_RULES[lt]?.cycle || 'Calendar Year'})`
+    }));
+    tasks.push(prisma.leaveLedger.createMany({ data: ledgerRows }));
+  }
 
   if (leaveCount === 0) {
     tasks.push(

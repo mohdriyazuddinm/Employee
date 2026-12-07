@@ -164,8 +164,18 @@ export default function EmployeeWorkspacePage({
             employee={workspaceData.employee}
             leaves={workspaceData.leaves}
             holidays={workspaceData.holidays}
+            selectedOptionalHolidayIds={workspaceData.selectedOptionalHolidayIds}
+            optionalHolidayQuota={workspaceData.optionalHolidayQuota}
+            weeklyOffDays={workspaceData.weeklyOffDays}
+            blackoutPeriods={workspaceData.blackoutPeriods}
             leaveQuotas={workspaceData.leaveQuotas}
+            leavePolicyRules={workspaceData.leavePolicyRules}
             leavePolicy={workspaceData.leavePolicy}
+            leaveBalances={workspaceData.leaveBalances}
+            leaveLedger={workspaceData.leaveLedger}
+            compOffRequests={workspaceData.compOffRequests}
+            wfhRequests={workspaceData.wfhRequests}
+            directory={workspaceData.directory}
             toast={toast}
             onRefresh={loadWorkspace}
           />

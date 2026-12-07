@@ -61,8 +61,13 @@ export const EMPLOYEE_SUMMARY_SELECT = {
   casualLeaveBalance: true,
   maternalLeaveBalance: true,
   paternalLeaveBalance: true,
+  bereavementLeaveBalance: true,
   compOffBalance: true,
   wfhBalance: true,
+  lopDaysUsed: true,
+  delegateApproverId: true,
+  delegateApproverName: true,
+  delegateUntil: true,
   createdAt: true,
   updatedAt: true
 };
@@ -102,6 +107,8 @@ export function sanitizeEmployee(employee) {
     plannedLeaveBalance: safeFields.plannedLeaveBalance ?? 12,
     maternalLeaveBalance: safeFields.maternalLeaveBalance ?? 180,
     paternalLeaveBalance: safeFields.paternalLeaveBalance ?? 15,
+    bereavementLeaveBalance: safeFields.bereavementLeaveBalance ?? 5,
+    lopDaysUsed: safeFields.lopDaysUsed ?? 0,
     photoUrl: resolvePublicPhotoUrl(employee),
     hasPassword: Boolean(passwordHash)
   };

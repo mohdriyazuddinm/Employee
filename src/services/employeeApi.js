@@ -224,25 +224,43 @@ export function fetchHrmsWorkspace() {
 function buildLeaveFormData({
   leaveType,
   daySession = 'Full Day',
+  startSession,
+  endSession,
   startDate,
   endDate,
   startDateLabel,
   endDateLabel,
   reason,
+  contactNumber = '',
+  notifyEmails = [],
   medicalFile,
   submissionMode = 'submit'
 }) {
   const fd = new FormData();
   fd.append('leaveType', leaveType);
-  fd.append('daySession', daySession);
+  fd.append('daySession', startSession || daySession);
+  fd.append('startSession', startSession || daySession);
+  fd.append('endSession', endSession || daySession);
   if (startDate) fd.append('startDate', startDate);
   if (endDate) fd.append('endDate', endDate);
   if (startDateLabel) fd.append('startDateLabel', startDateLabel);
   if (endDateLabel) fd.append('endDateLabel', endDateLabel);
   fd.append('reason', reason);
+  if (contactNumber) fd.append('contactNumber', contactNumber);
+  if (Array.isArray(notifyEmails) && notifyEmails.length > 0) {
+    fd.append('notifyEmails', JSON.stringify(notifyEmails));
+  }
   fd.append('submissionMode', submissionMode);
   if (medicalFile) fd.append('medicalDocument', medicalFile);
   return fd;
+}
+
+export function previewLeaveRequest(payload) {
+  return hrmsFetch('/leaves/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
 }
 
 export function applyLeaveRequest(payload) {
@@ -280,6 +298,38 @@ export function deleteLeaveDraft(id) {
 }
 
 export const cancelLeaveRequest = deleteLeaveDraft;
+
+export function selectOptionalHoliday(holidayId) {
+  return hrmsFetch('/holidays/optional/select', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ holidayId })
+  });
+}
+
+export function fetchLeaveLedger(type = 'ALL') {
+  return hrmsFetch(`/leaves/ledger?type=${encodeURIComponent(type)}`);
+}
+
+export function submitCompOffRequest(payload) {
+  return hrmsFetch('/compoff/requests', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function submitWfhRequest(payload) {
+  return hrmsFetch('/wfh/requests', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchTeamLeaveCalendar() {
+  return hrmsFetch('/team/calendar');
+}
 
 export function checkInAttendance({ latitude, longitude, mode, locationLabel, selfieFile }) {
   const fd = new FormData();
@@ -422,11 +472,51 @@ export function fetchAdminHrmsOverview(employeeId = 'ALL') {
   return adminHrmsFetch(`/overview${query}`);
 }
 
-export function adminUpdateLeaveStatus(id, status) {
+export function adminUpdateLeaveStatus(id, status, comment = '') {
   return adminHrmsFetch(`/leaves/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status })
+    body: JSON.stringify({ status, comment })
+  });
+}
+
+export function adminBulkApproveLeaves(ids) {
+  return adminHrmsFetch('/leaves/bulk-approve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids })
+  });
+}
+
+export function adminUpdateCompOffStatus(id, status, comment = '') {
+  return adminHrmsFetch(`/compoff/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, comment })
+  });
+}
+
+export function adminUpdateWfhStatus(id, status, comment = '') {
+  return adminHrmsFetch(`/wfh/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, comment })
+  });
+}
+
+export function adminRunLeaveAccrual(mode = 'monthly', periodLabel) {
+  return adminHrmsFetch('/leaves/accrual', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode, periodLabel })
+  });
+}
+
+export function adminSetLeaveDelegation(payload) {
+  return adminHrmsFetch('/delegation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
   });
 }
 
