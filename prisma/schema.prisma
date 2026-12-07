@@ -186,7 +186,7 @@ model Dependent {
   id                 String    @id @default(auto()) @map("_id") @db.ObjectId
   employeeId         String    @db.ObjectId
   name               String
-  relationship       String    // Spouse | Child | Father | Mother | Sibling | Other
+  relationship       String    // Spouse | Father | Mother | Son | Daughter | Sibling | Others
   dateOfBirth        DateTime?
   phone              String?
   coveredInInsurance Boolean   @default(true)

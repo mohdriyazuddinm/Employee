@@ -14,11 +14,12 @@ import { formatJoiningDate } from '../../constants/departments.js';
 
 const RELATIONSHIP_OPTIONS = [
   'Spouse',
-  'Child',
   'Father',
   'Mother',
+  'Son',
+  'Daughter',
   'Sibling',
-  'Other'
+  'Others'
 ];
 
 export function maskAccountNumber(acc = '') {
@@ -375,6 +376,7 @@ export default function BankDependentsModule({ employee, dependents = [], toast,
               value={depRelation}
               options={RELATIONSHIP_OPTIONS}
               onChange={(e) => setDepRelation(e.value)}
+              scrollHeight="280px"
               className="w-full"
             />
           </div>
