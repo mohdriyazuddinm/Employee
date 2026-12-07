@@ -165,6 +165,7 @@ export default function EmployeeWorkspacePage({
             leaves={workspaceData.leaves}
             holidays={workspaceData.holidays}
             leaveQuotas={workspaceData.leaveQuotas}
+            leavePolicy={workspaceData.leavePolicy}
             toast={toast}
             onRefresh={loadWorkspace}
           />

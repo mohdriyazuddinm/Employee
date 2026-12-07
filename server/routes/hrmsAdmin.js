@@ -89,7 +89,7 @@ router.get('/overview', async (req, res) => {
     const safeEmployees = allEmployees.map(sanitizeEmployee);
     const empMap = new Map(safeEmployees.map((e) => [e.id, e]));
 
-    const leaves = enrichWithEmployee(leavesRaw, empMap);
+    const leaves = enrichWithEmployee(leavesRaw.filter((l) => l.status !== 'Draft'), empMap);
     const attendance = enrichWithEmployee(attendanceRaw, empMap);
     const payslips = enrichWithEmployee(payslipsRaw, empMap);
     const expenses = enrichWithEmployee(expensesRaw, empMap);
@@ -155,35 +155,49 @@ router.get('/overview', async (req, res) => {
   }
 });
 
-// PATCH /api/hrms/admin/leaves/:id — Approve/Reject any employee leave request
+// PATCH /api/hrms/admin/leaves/:id — State-machine decisions:
+// Pending -> Approved (deducted) | Rejected (restored)
+// CancellationPending -> Cancelled (restored) | Approved (rejects cancel, keeps deducted)
 router.patch('/leaves/:id', async (req, res) => {
   try {
     const { status } = req.body || {};
-    if (!['Pending', 'Approved', 'Rejected'].includes(status)) {
-      return res.status(400).json({ success: false, message: 'Invalid leave status.' });
-    }
-
     const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
 
+    const allowedNext = {
+      Pending: ['Approved', 'Rejected'],
+      CancellationPending: ['Cancelled', 'Approved']
+    }[existing.status];
+
+    if (!allowedNext || !allowedNext.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot transition leave from ${existing.status} to ${status}.`
+      });
+    }
+
     const balanceField = getLeaveBalanceField(existing.leaveType);
-    if (balanceField && existing.status !== status) {
+    const shouldRestoreBalance =
+      (existing.status === 'Pending' && status === 'Rejected') ||
+      (existing.status === 'CancellationPending' && status === 'Cancelled');
+
+    let nextBalanceState = existing.balanceState || 'Locked';
+    if (status === 'Approved') {
+      nextBalanceState = 'Deducted';
+    } else if (shouldRestoreBalance) {
+      nextBalanceState = 'Restored';
+    }
+
+    if (balanceField && shouldRestoreBalance) {
       const emp = await prisma.employee.findUnique({ where: { id: existing.employeeId } });
       if (emp) {
         const currentBal = emp[balanceField] ?? LEAVE_TOTAL_QUOTAS[existing.leaveType] ?? 0;
-        if (existing.status !== 'Rejected' && status === 'Rejected') {
-          await prisma.employee.update({
-            where: { id: emp.id },
-            data: { [balanceField]: currentBal + existing.days }
-          });
-        } else if (existing.status === 'Rejected' && status !== 'Rejected') {
-          await prisma.employee.update({
-            where: { id: emp.id },
-            data: { [balanceField]: Math.max(0, currentBal - existing.days) }
-          });
-        }
+        await prisma.employee.update({
+          where: { id: emp.id },
+          data: { [balanceField]: +(currentBal + existing.days).toFixed(2) }
+        });
       }
     }
 
@@ -191,6 +205,7 @@ router.patch('/leaves/:id', async (req, res) => {
       where: { id: existing.id },
       data: {
         status,
+        balanceState: nextBalanceState,
         approverName: `Admin (${req.admin.email})`
       }
     });

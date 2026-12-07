@@ -53,7 +53,9 @@ model LeaveRequest {
   reason              String
   medicalDocumentUrl  String?
   medicalDocumentName String?
-  status              String   @default("Pending") // Pending | Approved | Rejected
+  status              String   @default("Pending") // Draft | Pending | Approved | Rejected | Withdrawn | CancellationPending | Cancelled
+  balanceState        String?  @default("Locked") // None | Locked | Deducted | Restored
+  cancellationReason  String?
   approverName        String   @default("Department Manager")
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt

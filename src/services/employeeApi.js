@@ -221,7 +221,7 @@ export function fetchHrmsWorkspace() {
   return hrmsFetch('/workspace');
 }
 
-export function applyLeaveRequest({
+function buildLeaveFormData({
   leaveType,
   daySession = 'Full Day',
   startDate,
@@ -229,7 +229,8 @@ export function applyLeaveRequest({
   startDateLabel,
   endDateLabel,
   reason,
-  medicalFile
+  medicalFile,
+  submissionMode = 'submit'
 }) {
   const fd = new FormData();
   fd.append('leaveType', leaveType);
@@ -239,16 +240,46 @@ export function applyLeaveRequest({
   if (startDateLabel) fd.append('startDateLabel', startDateLabel);
   if (endDateLabel) fd.append('endDateLabel', endDateLabel);
   fd.append('reason', reason);
+  fd.append('submissionMode', submissionMode);
   if (medicalFile) fd.append('medicalDocument', medicalFile);
+  return fd;
+}
+
+export function applyLeaveRequest(payload) {
   return hrmsFetch('/leaves', {
     method: 'POST',
-    body: fd
+    body: buildLeaveFormData(payload)
   });
 }
 
-export function cancelLeaveRequest(id) {
+export function updateLeaveDraft(id, payload) {
+  return hrmsFetch(`/leaves/${id}`, {
+    method: 'PUT',
+    body: buildLeaveFormData(payload)
+  });
+}
+
+export function submitLeaveDraft(id) {
+  return hrmsFetch(`/leaves/${id}/submit`, { method: 'POST' });
+}
+
+export function withdrawLeaveRequest(id) {
+  return hrmsFetch(`/leaves/${id}/withdraw`, { method: 'POST' });
+}
+
+export function cancelApprovedLeaveRequest(id, reason = '') {
+  return hrmsFetch(`/leaves/${id}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason })
+  });
+}
+
+export function deleteLeaveDraft(id) {
   return hrmsFetch(`/leaves/${id}`, { method: 'DELETE' });
 }
+
+export const cancelLeaveRequest = deleteLeaveDraft;
 
 export function checkInAttendance({ latitude, longitude, mode, locationLabel, selfieFile }) {
   const fd = new FormData();

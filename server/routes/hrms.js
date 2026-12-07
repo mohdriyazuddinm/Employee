@@ -9,8 +9,10 @@ import {
   SHIFT_SCHEDULES,
   OFFICE_COORDS,
   LEAVE_TOTAL_QUOTAS,
+  LEAVE_CANCELLATION_POLICY,
   getLeaveBalanceField,
   findOverlappingHoliday,
+  canDirectCancelApprovedLeave,
   ensureEmployeeHrmsData
 } from '../lib/hrmsSeed.js';
 import hrmsAdminRouter from './hrmsAdmin.js';
@@ -133,9 +135,17 @@ router.get('/workspace', async (req, res) => {
         employee: sanitizeEmployee(req.employee),
         holidays: HOLIDAY_CALENDAR,
         leaveQuotas: LEAVE_TOTAL_QUOTAS,
+        leavePolicy: LEAVE_CANCELLATION_POLICY,
         shifts: SHIFT_SCHEDULES,
         officeCoords: OFFICE_COORDS,
-        leaves,
+        leaves: leaves.map((l) => {
+          const policy = canDirectCancelApprovedLeave(l);
+          return {
+            ...l,
+            canDirectCancel: policy.allowed,
+            cancelPolicyReason: policy.reason
+          };
+        }),
         attendance,
         payslips,
         expenses,
@@ -154,145 +164,348 @@ router.get('/workspace', async (req, res) => {
   }
 });
 
-// --- 1. LEAVE & TIME OFF ---
+// --- 1. LEAVE & TIME OFF (State Machine: Draft -> Pending -> Approved/Rejected/Withdrawn/CancellationPending/Cancelled) ---
+async function parseAndValidateLeaveInput(body, file, existingDoc = null) {
+  const {
+    leaveType,
+    daySession = 'Full Day',
+    startDate,
+    endDate,
+    startDateLabel,
+    endDateLabel,
+    reason
+  } = body || {};
+
+  if (!leaveType || (!startDate && !startDateLabel) || (!endDate && !endDateLabel) || !reason?.trim()) {
+    throw { statusCode: 400, message: 'Leave type, dates, and reason are required.' };
+  }
+
+  const startYmd = toYmdDate(startDate, startDateLabel);
+  const endYmd = toYmdDate(endDate, endDateLabel);
+  if (!startYmd || !endYmd) {
+    throw { statusCode: 400, message: 'Invalid start or end date.' };
+  }
+  if (endYmd < startYmd) {
+    throw { statusCode: 400, message: 'End date cannot be earlier than start date.' };
+  }
+
+  const overlappingHoliday = findOverlappingHoliday(startYmd, endYmd);
+  if (overlappingHoliday) {
+    throw {
+      statusCode: 400,
+      message: `Leave cannot be applied on a company holiday (${overlappingHoliday.name} on ${overlappingHoliday.date}).`
+    };
+  }
+
+  const normalizedSession = ['Full Day', 'First Half', 'Second Half'].includes(daySession)
+    ? daySession
+    : 'Full Day';
+
+  let days;
+  if (normalizedSession === 'First Half' || normalizedSession === 'Second Half') {
+    if (startYmd !== endYmd) {
+      throw {
+        statusCode: 400,
+        message: `${normalizedSession} leave applies to a single date. Keep Start Date and End Date the same.`
+      };
+    }
+    days = 0.5;
+  } else {
+    const startUtc = new Date(`${startYmd}T12:00:00.000Z`);
+    const endUtc = new Date(`${endYmd}T12:00:00.000Z`);
+    days = Math.round((endUtc - startUtc) / (1000 * 60 * 60 * 24)) + 1;
+  }
+
+  let medicalDocumentUrl = existingDoc?.url || null;
+  let medicalDocumentName = existingDoc?.name || null;
+  if (file) {
+    if (!ALLOWED_MEDICAL_MIME.has(file.mimetype)) {
+      throw { statusCode: 400, message: 'Medical document must be a PDF, JPG, PNG, or WEBP file (max 5MB).' };
+    }
+    const uploaded = await uploadEmployeePhoto(file);
+    medicalDocumentUrl = uploaded.photoUrl;
+    medicalDocumentName = file.originalname || 'medical-document';
+  }
+
+  return {
+    leaveType,
+    daySession: normalizedSession,
+    startYmd,
+    endYmd,
+    days,
+    reason: reason.trim(),
+    medicalDocumentUrl,
+    medicalDocumentName
+  };
+}
+
+async function lockBalanceForSubmit(employee, leaveType, days, medicalDocumentUrl) {
+  if (leaveType === 'Sick' && days > 2 && !medicalDocumentUrl) {
+    throw {
+      statusCode: 400,
+      message: 'Medical certificate / document upload is required for Sick Leave exceeding 2 days.'
+    };
+  }
+
+  const balanceField = getLeaveBalanceField(leaveType);
+  const availableBalance = balanceField
+    ? (employee[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0)
+    : 0;
+
+  if (balanceField && availableBalance < days) {
+    throw {
+      statusCode: 400,
+      message: `Insufficient ${leaveType} balance (${availableBalance} days available, ${days} requested).`
+    };
+  }
+
+  if (balanceField) {
+    await prisma.employee.update({
+      where: { id: employee.id },
+      data: { [balanceField]: Math.max(0, +(availableBalance - days).toFixed(2)) }
+    });
+  }
+}
+
+async function restoreEmployeeBalance(employeeId, leaveType, days) {
+  const balanceField = getLeaveBalanceField(leaveType);
+  if (!balanceField) return;
+  const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
+  if (!emp) return;
+  const currentBal = emp[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0;
+  await prisma.employee.update({
+    where: { id: employeeId },
+    data: { [balanceField]: +(currentBal + days).toFixed(2) }
+  });
+}
+
+// POST /api/hrms/leaves — Save as Draft OR Submit (locks balance -> Pending)
 router.post('/leaves', upload.single('medicalDocument'), async (req, res) => {
   try {
-    const {
-      leaveType,
-      daySession = 'Full Day',
-      startDate,
-      endDate,
-      startDateLabel,
-      endDateLabel,
-      reason
-    } = req.body || {};
+    const isDraft = req.body?.submissionMode === 'draft';
+    const parsed = await parseAndValidateLeaveInput(req.body, req.file);
 
-    if (!leaveType || (!startDate && !startDateLabel) || (!endDate && !endDateLabel) || !reason?.trim()) {
-      return res.status(400).json({ success: false, message: 'Leave type, dates, and reason are required.' });
-    }
-
-    const startYmd = toYmdDate(startDate, startDateLabel);
-    const endYmd = toYmdDate(endDate, endDateLabel);
-    if (!startYmd || !endYmd) {
-      return res.status(400).json({ success: false, message: 'Invalid start or end date.' });
-    }
-    if (endYmd < startYmd) {
-      return res.status(400).json({ success: false, message: 'End date cannot be earlier than start date.' });
-    }
-
-    // Disallow applying leave on any company holiday
-    const overlappingHoliday = findOverlappingHoliday(startYmd, endYmd);
-    if (overlappingHoliday) {
-      return res.status(400).json({
-        success: false,
-        message: `Leave cannot be applied on a company holiday (${overlappingHoliday.name} on ${overlappingHoliday.date}).`
-      });
-    }
-
-    const normalizedSession = ['Full Day', 'First Half', 'Second Half'].includes(daySession)
-      ? daySession
-      : 'Full Day';
-
-    let days;
-    if (normalizedSession === 'First Half' || normalizedSession === 'Second Half') {
-      if (startYmd !== endYmd) {
-        return res.status(400).json({
-          success: false,
-          message: `${normalizedSession} leave applies to a single date. Keep Start Date and End Date the same.`
-        });
-      }
-      days = 0.5;
-    } else {
-      const startUtc = new Date(`${startYmd}T12:00:00.000Z`);
-      const endUtc = new Date(`${endYmd}T12:00:00.000Z`);
-      days = Math.round((endUtc - startUtc) / (1000 * 60 * 60 * 24)) + 1;
-    }
-
-    // Require medical document when Sick Leave > 2 days
-    if (leaveType === 'Sick' && days > 2 && !req.file) {
-      return res.status(400).json({
-        success: false,
-        message: 'Medical certificate / document upload is required for Sick Leave exceeding 2 days.'
-      });
-    }
-
-    let medicalDocumentUrl = null;
-    let medicalDocumentName = null;
-    if (req.file) {
-      if (!ALLOWED_MEDICAL_MIME.has(req.file.mimetype)) {
-        return res.status(400).json({
-          success: false,
-          message: 'Medical document must be a PDF, JPG, PNG, or WEBP file (max 5MB).'
-        });
-      }
-      const uploaded = await uploadEmployeePhoto(req.file);
-      medicalDocumentUrl = uploaded.photoUrl;
-      medicalDocumentName = req.file.originalname || 'medical-document';
-    }
-
-    const balanceField = getLeaveBalanceField(leaveType);
-    const availableBalance = balanceField
-      ? (req.employee[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0)
-      : 0;
-
-    if (balanceField && availableBalance < days) {
-      return res.status(400).json({
-        success: false,
-        message: `Insufficient ${leaveType} balance (${availableBalance} days available, ${days} requested).`
-      });
+    if (!isDraft) {
+      await lockBalanceForSubmit(req.employee, parsed.leaveType, parsed.days, parsed.medicalDocumentUrl);
     }
 
     const created = await prisma.leaveRequest.create({
       data: {
         employeeId: req.employee.id,
-        leaveType,
-        daySession: normalizedSession,
-        startDate: new Date(`${startYmd}T12:00:00.000Z`),
-        endDate: new Date(`${endYmd}T12:00:00.000Z`),
-        days,
-        reason: reason.trim(),
-        medicalDocumentUrl,
-        medicalDocumentName,
-        status: leaveType === 'WFH' ? 'Approved' : 'Pending',
+        leaveType: parsed.leaveType,
+        daySession: parsed.daySession,
+        startDate: new Date(`${parsed.startYmd}T12:00:00.000Z`),
+        endDate: new Date(`${parsed.endYmd}T12:00:00.000Z`),
+        days: parsed.days,
+        reason: parsed.reason,
+        medicalDocumentUrl: parsed.medicalDocumentUrl,
+        medicalDocumentName: parsed.medicalDocumentName,
+        status: isDraft ? 'Draft' : 'Pending',
+        balanceState: isDraft ? 'None' : 'Locked',
         approverName: req.employee.managerName || 'VP of Operations'
       }
     });
 
-    if (balanceField) {
-      await prisma.employee.update({
-        where: { id: req.employee.id },
-        data: { [balanceField]: Math.max(0, availableBalance - days) }
-      });
-    }
-
     res.status(201).json({ success: true, data: created });
   } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     console.error('[POST /api/hrms/leaves]', err);
-    res.status(500).json({ success: false, message: err.message || 'Failed to submit leave request.' });
+    res.status(500).json({ success: false, message: err.message || 'Failed to save leave request.' });
   }
 });
 
+// PUT /api/hrms/leaves/:id — Update Draft (and optionally submit -> Pending)
+router.put('/leaves/:id', upload.single('medicalDocument'), async (req, res) => {
+  try {
+    const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.employeeId !== req.employee.id) {
+      return res.status(404).json({ success: false, message: 'Leave request not found.' });
+    }
+    if (existing.status !== 'Draft') {
+      return res.status(400).json({ success: false, message: 'Only Draft requests can be edited.' });
+    }
+
+    const isDraft = req.body?.submissionMode === 'draft';
+    const parsed = await parseAndValidateLeaveInput(req.body, req.file, {
+      url: existing.medicalDocumentUrl,
+      name: existing.medicalDocumentName
+    });
+
+    if (!isDraft) {
+      await lockBalanceForSubmit(req.employee, parsed.leaveType, parsed.days, parsed.medicalDocumentUrl);
+    }
+
+    const updated = await prisma.leaveRequest.update({
+      where: { id: existing.id },
+      data: {
+        leaveType: parsed.leaveType,
+        daySession: parsed.daySession,
+        startDate: new Date(`${parsed.startYmd}T12:00:00.000Z`),
+        endDate: new Date(`${parsed.endYmd}T12:00:00.000Z`),
+        days: parsed.days,
+        reason: parsed.reason,
+        medicalDocumentUrl: parsed.medicalDocumentUrl,
+        medicalDocumentName: parsed.medicalDocumentName,
+        status: isDraft ? 'Draft' : 'Pending',
+        balanceState: isDraft ? 'None' : 'Locked'
+      }
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    console.error('[PUT /api/hrms/leaves/:id]', err);
+    res.status(500).json({ success: false, message: err.message || 'Failed to update draft.' });
+  }
+});
+
+// POST /api/hrms/leaves/:id/submit — Draft -> Pending (balance locked)
+router.post('/leaves/:id/submit', async (req, res) => {
+  try {
+    const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.employeeId !== req.employee.id) {
+      return res.status(404).json({ success: false, message: 'Leave request not found.' });
+    }
+    if (existing.status !== 'Draft') {
+      return res.status(400).json({ success: false, message: `Cannot submit a request in ${existing.status} state.` });
+    }
+
+    const startYmd = new Date(existing.startDate).toISOString().split('T')[0];
+    const endYmd = new Date(existing.endDate).toISOString().split('T')[0];
+    const overlappingHoliday = findOverlappingHoliday(startYmd, endYmd);
+    if (overlappingHoliday) {
+      return res.status(400).json({
+        success: false,
+        message: `Leave cannot be submitted on a company holiday (${overlappingHoliday.name} on ${overlappingHoliday.date}).`
+      });
+    }
+
+    await lockBalanceForSubmit(req.employee, existing.leaveType, existing.days, existing.medicalDocumentUrl);
+
+    const updated = await prisma.leaveRequest.update({
+      where: { id: existing.id },
+      data: {
+        status: 'Pending',
+        balanceState: 'Locked'
+      }
+    });
+
+    res.json({ success: true, data: updated, message: 'Draft submitted. Leave balance is now locked pending approval.' });
+  } catch (err) {
+    if (err?.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    console.error('[POST /api/hrms/leaves/:id/submit]', err);
+    res.status(500).json({ success: false, message: 'Failed to submit draft.' });
+  }
+});
+
+// POST /api/hrms/leaves/:id/withdraw — Pending -> Withdrawn (balance restored)
+router.post('/leaves/:id/withdraw', async (req, res) => {
+  try {
+    const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.employeeId !== req.employee.id) {
+      return res.status(404).json({ success: false, message: 'Leave request not found.' });
+    }
+    if (existing.status !== 'Pending') {
+      return res.status(400).json({ success: false, message: 'Only Pending requests can be withdrawn.' });
+    }
+
+    await restoreEmployeeBalance(req.employee.id, existing.leaveType, existing.days);
+
+    const updated = await prisma.leaveRequest.update({
+      where: { id: existing.id },
+      data: {
+        status: 'Withdrawn',
+        balanceState: 'Restored'
+      }
+    });
+
+    res.json({ success: true, data: updated, message: 'Pending leave withdrawn and locked balance restored.' });
+  } catch (err) {
+    console.error('[POST /api/hrms/leaves/:id/withdraw]', err);
+    res.status(500).json({ success: false, message: 'Failed to withdraw leave request.' });
+  }
+});
+
+// POST /api/hrms/leaves/:id/cancel — Approved -> Cancelled (if policy allows) OR CancellationPending
+router.post('/leaves/:id/cancel', async (req, res) => {
+  try {
+    const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.employeeId !== req.employee.id) {
+      return res.status(404).json({ success: false, message: 'Leave request not found.' });
+    }
+    if (existing.status !== 'Approved') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only Approved leaves can be cancelled or sent for cancellation approval.'
+      });
+    }
+
+    const reasonText = String(req.body?.reason || '').trim();
+    const policyCheck = canDirectCancelApprovedLeave(existing);
+
+    if (policyCheck.allowed) {
+      await restoreEmployeeBalance(req.employee.id, existing.leaveType, existing.days);
+      const updated = await prisma.leaveRequest.update({
+        where: { id: existing.id },
+        data: {
+          status: 'Cancelled',
+          balanceState: 'Restored',
+          cancellationReason: reasonText || 'Cancelled directly by employee (within policy)'
+        }
+      });
+      return res.json({
+        success: true,
+        data: updated,
+        directCancelled: true,
+        message: 'Approved leave cancelled directly within policy and balance restored.'
+      });
+    }
+
+    const updated = await prisma.leaveRequest.update({
+      where: { id: existing.id },
+      data: {
+        status: 'CancellationPending',
+        cancellationReason: reasonText || 'Employee requested cancellation'
+      }
+    });
+
+    res.json({
+      success: true,
+      data: updated,
+      directCancelled: false,
+      message: `${policyCheck.reason} Status moved to CancellationPending.`
+    });
+  } catch (err) {
+    console.error('[POST /api/hrms/leaves/:id/cancel]', err);
+    res.status(500).json({ success: false, message: 'Failed to process leave cancellation.' });
+  }
+});
+
+// DELETE /api/hrms/leaves/:id — Delete Draft (or discard never-submitted draft)
 router.delete('/leaves/:id', async (req, res) => {
   try {
     const existing = await prisma.leaveRequest.findUnique({ where: { id: req.params.id } });
     if (!existing || existing.employeeId !== req.employee.id) {
       return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
-
-    const balanceField = getLeaveBalanceField(existing.leaveType);
-    if (balanceField && existing.status !== 'Rejected') {
-      const currentVal = req.employee[balanceField] ?? LEAVE_TOTAL_QUOTAS[existing.leaveType] ?? 0;
-      await prisma.employee.update({
-        where: { id: req.employee.id },
-        data: { [balanceField]: currentVal + existing.days }
+    if (existing.status !== 'Draft') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only Draft requests can be deleted. Use Withdraw for Pending or Cancel for Approved leaves.'
       });
     }
 
     await prisma.leaveRequest.delete({ where: { id: existing.id } });
-    res.json({ success: true, message: 'Leave request cancelled and balance restored.' });
+    res.json({ success: true, message: 'Draft leave deleted.' });
   } catch (err) {
     console.error('[DELETE /api/hrms/leaves/:id]', err);
-    res.status(500).json({ success: false, message: 'Failed to cancel leave request.' });
+    res.status(500).json({ success: false, message: 'Failed to delete draft leave.' });
   }
 });
 

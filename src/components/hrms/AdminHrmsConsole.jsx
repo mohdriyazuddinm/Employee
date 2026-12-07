@@ -27,6 +27,22 @@ import {
   getDepartmentSeverity
 } from '../../constants/departments.js';
 
+function leaveStatusSeverity(status) {
+  switch (status) {
+    case 'Approved':
+      return 'success';
+    case 'Rejected':
+      return 'danger';
+    case 'Pending':
+    case 'CancellationPending':
+      return 'warning';
+    case 'Cancelled':
+      return 'info';
+    default:
+      return 'secondary';
+  }
+}
+
 function EmployeeCell({ row }) {
   return (
     <div className="flex align-items-center gap-2 white-space-nowrap">
@@ -197,7 +213,7 @@ export default function AdminHrmsConsole({
                 <Column header="Employee" body={(r) => <EmployeeCell row={r} />} />
                 <Column field="leaveType" header="Type" body={(r) => <Tag value={r.leaveType} severity="info" />} />
                 <Column field="days" header="Days" body={(r) => <span className="white-space-nowrap">{r.days}d</span>} />
-                <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={r.status === 'Approved' ? 'success' : r.status === 'Rejected' ? 'danger' : 'warning'} />} />
+                <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={leaveStatusSeverity(r.status)} />} />
               </DataTable>
             </div>
           </div>
@@ -235,7 +251,10 @@ export default function AdminHrmsConsole({
               <p className="m-0 text-xs text-600 mt-1">View Total vs Available balances, medical docs, half-day sessions &amp; approve or reject requests</p>
             </div>
           </div>
-          <Tag value={`${leaves.filter((l) => l.status === 'Pending').length} Pending Approval`} severity="warning" />
+          <Tag
+            value={`${leaves.filter((l) => l.status === 'Pending' || l.status === 'CancellationPending').length} Action Needed`}
+            severity="warning"
+          />
         </div>
 
         <div className="hrms-card p-4">
@@ -255,7 +274,18 @@ export default function AdminHrmsConsole({
                 />
                 <Column header="Period" body={(r) => <span className="white-space-nowrap">{formatJoiningDate(r.startDate)} – {formatJoiningDate(r.endDate)}</span>} />
                 <Column field="days" header="Days" body={(r) => <strong className="white-space-nowrap">{r.days} d</strong>} />
-                <Column field="reason" header="Reason" />
+                <Column
+                  field="reason"
+                  header="Reason"
+                  body={(r) => (
+                    <div className="flex flex-column gap-1">
+                      <span>{r.reason}</span>
+                      {r.cancellationReason && (
+                        <span className="text-xs text-orange-700 font-medium">Cancel note: {r.cancellationReason}</span>
+                      )}
+                    </div>
+                  )}
+                />
                 <Column
                   header="Medical Doc"
                   body={(r) =>
@@ -274,31 +304,70 @@ export default function AdminHrmsConsole({
                     )
                   }
                 />
-                <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={r.status === 'Approved' ? 'success' : r.status === 'Rejected' ? 'danger' : 'warning'} />} />
+                <Column
+                  field="status"
+                  header="Status"
+                  body={(r) => <Tag value={r.status} severity={leaveStatusSeverity(r.status)} />}
+                />
                 <Column
                   header="Admin Decision"
-                  body={(r) => (
-                    <div className="flex gap-2 white-space-nowrap">
-                      <Button
-                        label="Approve"
-                        icon="pi pi-check"
-                        size="small"
-                        severity="success"
-                        outlined
-                        disabled={r.status === 'Approved' || busyId === r.id}
-                        onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Approved'), `Approved ${r.employeeName}'s leave request.`)}
-                      />
-                      <Button
-                        label="Reject"
-                        icon="pi pi-times"
-                        size="small"
-                        severity="danger"
-                        outlined
-                        disabled={r.status === 'Rejected' || busyId === r.id}
-                        onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Rejected'), `Rejected ${r.employeeName}'s leave request & restored balance.`)}
-                      />
-                    </div>
-                  )}
+                  body={(r) => {
+                    if (r.status === 'Pending') {
+                      return (
+                        <div className="flex gap-2 white-space-nowrap">
+                          <Button
+                            label="Approve"
+                            icon="pi pi-check"
+                            size="small"
+                            severity="success"
+                            outlined
+                            disabled={busyId === r.id}
+                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Approved'), `Approved ${r.employeeName}'s leave (balance deducted).`)}
+                          />
+                          <Button
+                            label="Reject"
+                            icon="pi pi-times"
+                            size="small"
+                            severity="danger"
+                            outlined
+                            disabled={busyId === r.id}
+                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Rejected'), `Rejected ${r.employeeName}'s leave & restored locked balance.`)}
+                          />
+                        </div>
+                      );
+                    }
+                    if (r.status === 'CancellationPending') {
+                      return (
+                        <div className="flex gap-2 white-space-nowrap">
+                          <Button
+                            label="Approve Cancel"
+                            icon="pi pi-check"
+                            size="small"
+                            severity="info"
+                            outlined
+                            disabled={busyId === r.id}
+                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Cancelled'), `Approved cancellation for ${r.employeeName} & restored balance.`)}
+                          />
+                          <Button
+                            label="Reject Cancel"
+                            icon="pi pi-times"
+                            size="small"
+                            severity="warning"
+                            outlined
+                            disabled={busyId === r.id}
+                            onClick={() => runAction(r.id, () => adminUpdateLeaveStatus(r.id, 'Approved'), `Rejected cancellation; ${r.employeeName}'s leave remains Approved.`)}
+                          />
+                        </div>
+                      );
+                    }
+                    const note =
+                      r.status === 'Approved'
+                        ? 'Balance Deducted'
+                        : r.status === 'Rejected' || r.status === 'Withdrawn' || r.status === 'Cancelled'
+                        ? 'Balance Restored'
+                        : 'Final';
+                    return <span className="text-xs text-500 white-space-nowrap">{note}</span>;
+                  }}
                 />
               </DataTable>
             </TabPanel>

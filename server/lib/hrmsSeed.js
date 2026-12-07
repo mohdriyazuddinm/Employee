@@ -47,6 +47,38 @@ export function findOverlappingHoliday(startYmd, endYmd) {
   return HOLIDAY_CALENDAR.find((h) => h.date >= startYmd && h.date <= endYmd) || null;
 }
 
+export const LEAVE_CANCELLATION_POLICY = {
+  directCancelMaxDays: 1,
+  requiresFutureStartDate: true,
+  description:
+    'Approved leaves of 1 day or less with a future start date can be cancelled directly by the employee. Same-day, past, or multi-day (> 1 day) approved leaves enter CancellationPending for approver review.'
+};
+
+/**
+ * Policy check for `Approved -> Cancelled` direct self-cancellation vs `Approved -> CancellationPending`.
+ * Direct cancel is allowed only for future leaves of <= 1 day (including Half Day 0.5).
+ */
+export function canDirectCancelApprovedLeave(leave, todayYmd = new Date().toISOString().split('T')[0]) {
+  if (!leave || leave.status !== 'Approved') {
+    return { allowed: false, reason: 'Only Approved leaves can be cancelled.' };
+  }
+  const startYmd = leave.startDate ? new Date(leave.startDate).toISOString().split('T')[0] : '';
+  const days = Number(leave.days || 0);
+  if (startYmd > todayYmd && days <= LEAVE_CANCELLATION_POLICY.directCancelMaxDays) {
+    return {
+      allowed: true,
+      reason: 'Upcoming single-day leave eligible for direct policy cancellation.'
+    };
+  }
+  return {
+    allowed: false,
+    reason:
+      days > LEAVE_CANCELLATION_POLICY.directCancelMaxDays
+        ? 'Multi-day approved leaves (> 1 day) require approver review (CancellationPending).'
+        : 'Same-day or already started leaves require approver review (CancellationPending).'
+  };
+}
+
 export const OFFICE_COORDS = {
   name: 'Hyderabad HQ - HITEC City',
   latitude: 17.4401,
