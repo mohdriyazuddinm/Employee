@@ -232,7 +232,7 @@ export default function AdminHrmsConsole({
             <div className="hrms-banner-icon"><i className="pi pi-calendar-times text-xl" /></div>
             <div>
               <h2 className="m-0 text-2xl font-black text-900">All Employee Leave &amp; WFH Requests</h2>
-              <p className="m-0 text-xs text-600 mt-1">View leave balances and approve or reject Annual, Sick, Casual, Comp-Off &amp; WFH requests</p>
+              <p className="m-0 text-xs text-600 mt-1">View Total vs Available balances, medical docs, half-day sessions &amp; approve or reject requests</p>
             </div>
           </div>
           <Tag value={`${leaves.filter((l) => l.status === 'Pending').length} Pending Approval`} severity="warning" />
@@ -243,10 +243,37 @@ export default function AdminHrmsConsole({
             <TabPanel header={`Leave & WFH Requests (${leaves.length})`} leftIcon="pi pi-inbox mr-2">
               <DataTable value={leaves} loading={loading} paginator={leaves.length > 8} rows={8} stripedRows responsiveLayout="scroll" emptyMessage="No leave requests found.">
                 <Column header="Employee" body={(r) => <EmployeeCell row={r} />} />
-                <Column field="leaveType" header="Type" body={(r) => <Tag value={r.leaveType} severity="info" />} />
+                <Column
+                  field="leaveType"
+                  header="Type & Session"
+                  body={(r) => (
+                    <div className="flex flex-column align-items-start gap-1">
+                      <Tag value={r.leaveType} severity="info" />
+                      <span className="text-xs text-500 font-semibold">{r.daySession || 'Full Day'}</span>
+                    </div>
+                  )}
+                />
                 <Column header="Period" body={(r) => <span className="white-space-nowrap">{formatJoiningDate(r.startDate)} – {formatJoiningDate(r.endDate)}</span>} />
                 <Column field="days" header="Days" body={(r) => <strong className="white-space-nowrap">{r.days} d</strong>} />
                 <Column field="reason" header="Reason" />
+                <Column
+                  header="Medical Doc"
+                  body={(r) =>
+                    r.medicalDocumentUrl ? (
+                      <a
+                        href={r.medicalDocumentUrl}
+                        download={r.medicalDocumentName || 'medical-document'}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs font-bold theme-accent-text white-space-nowrap"
+                      >
+                        <i className="pi pi-file-pdf mr-1" />View Doc
+                      </a>
+                    ) : (
+                      <span className="text-xs text-400">—</span>
+                    )
+                  }
+                />
                 <Column field="status" header="Status" body={(r) => <Tag value={r.status} severity={r.status === 'Approved' ? 'success' : r.status === 'Rejected' ? 'danger' : 'warning'} />} />
                 <Column
                   header="Admin Decision"
@@ -279,11 +306,14 @@ export default function AdminHrmsConsole({
             <TabPanel header={`Employee Leave Balances (${employees.length})`} leftIcon="pi pi-wallet mr-2">
               <DataTable value={employees} paginator={employees.length > 8} rows={8} stripedRows responsiveLayout="scroll">
                 <Column header="Employee" body={(e) => <EmployeeCell row={{ employeeName: e.name, employeeDepartment: e.department, employeeUserId: e.userId, employeePhotoUrl: e.photoUrl }} />} />
-                <Column field="annualLeaveBalance" header="Annual" body={(e) => <strong>{e.annualLeaveBalance} d</strong>} />
-                <Column field="sickLeaveBalance" header="Sick" body={(e) => <span>{e.sickLeaveBalance} d</span>} />
-                <Column field="casualLeaveBalance" header="Casual" body={(e) => <span>{e.casualLeaveBalance} d</span>} />
-                <Column field="compOffBalance" header="Comp-Off" body={(e) => <span>{e.compOffBalance} d</span>} />
-                <Column field="wfhBalance" header="WFH" body={(e) => <Tag value={`${e.wfhBalance} d`} severity="info" />} />
+                <Column header="Annual" body={(e) => <span className="white-space-nowrap"><strong>{e.annualLeaveBalance ?? 14}</strong> / 14 d</span>} />
+                <Column header="Planned" body={(e) => <span className="white-space-nowrap"><strong>{e.plannedLeaveBalance ?? 12}</strong> / 12 d</span>} />
+                <Column header="Sick" body={(e) => <span className="white-space-nowrap"><strong>{e.sickLeaveBalance ?? 8}</strong> / 8 d</span>} />
+                <Column header="Casual" body={(e) => <span className="white-space-nowrap"><strong>{e.casualLeaveBalance ?? 6}</strong> / 6 d</span>} />
+                <Column header="Maternal" body={(e) => <span className="white-space-nowrap"><strong>{e.maternalLeaveBalance ?? 180}</strong> / 180 d</span>} />
+                <Column header="Paternal" body={(e) => <span className="white-space-nowrap"><strong>{e.paternalLeaveBalance ?? 15}</strong> / 15 d</span>} />
+                <Column header="Comp-Off" body={(e) => <span className="white-space-nowrap"><strong>{e.compOffBalance ?? 2}</strong> / 2 d</span>} />
+                <Column header="WFH" body={(e) => <Tag value={`${e.wfhBalance ?? 4} / 4 d`} severity="info" />} />
               </DataTable>
             </TabPanel>
           </TabView>

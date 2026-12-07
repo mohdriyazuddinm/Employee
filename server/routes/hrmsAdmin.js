@@ -2,26 +2,16 @@ import express from 'express';
 import prisma from '../lib/prisma.js';
 import { verifyAdminToken, sanitizeEmployee, EMPLOYEE_SUMMARY_SELECT } from '../lib/password.js';
 import { formatDbErrorMessage } from '../lib/dbError.js';
-import { HOLIDAY_CALENDAR, SHIFT_SCHEDULES, OFFICE_COORDS, ensureAllEmployeesHrmsData } from '../lib/hrmsSeed.js';
+import {
+  HOLIDAY_CALENDAR,
+  SHIFT_SCHEDULES,
+  OFFICE_COORDS,
+  LEAVE_TOTAL_QUOTAS,
+  getLeaveBalanceField,
+  ensureAllEmployeesHrmsData
+} from '../lib/hrmsSeed.js';
 
 const router = express.Router();
-
-function getBalanceField(leaveType) {
-  switch (leaveType) {
-    case 'Annual':
-      return 'annualLeaveBalance';
-    case 'Sick':
-      return 'sickLeaveBalance';
-    case 'Casual':
-      return 'casualLeaveBalance';
-    case 'Comp-Off':
-      return 'compOffBalance';
-    case 'WFH':
-      return 'wfhBalance';
-    default:
-      return null;
-  }
-}
 
 function enrichWithEmployee(records, empMap) {
   return records.map((rec) => {
@@ -127,6 +117,7 @@ router.get('/overview', async (req, res) => {
       data: {
         employees: safeEmployees,
         holidays: HOLIDAY_CALENDAR,
+        leaveQuotas: LEAVE_TOTAL_QUOTAS,
         shifts: SHIFT_SCHEDULES,
         officeCoords: OFFICE_COORDS,
         leaves,
@@ -177,19 +168,20 @@ router.patch('/leaves/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
 
-    const balanceField = getBalanceField(existing.leaveType);
+    const balanceField = getLeaveBalanceField(existing.leaveType);
     if (balanceField && existing.status !== status) {
       const emp = await prisma.employee.findUnique({ where: { id: existing.employeeId } });
       if (emp) {
+        const currentBal = emp[balanceField] ?? LEAVE_TOTAL_QUOTAS[existing.leaveType] ?? 0;
         if (existing.status !== 'Rejected' && status === 'Rejected') {
           await prisma.employee.update({
             where: { id: emp.id },
-            data: { [balanceField]: emp[balanceField] + existing.days }
+            data: { [balanceField]: currentBal + existing.days }
           });
         } else if (existing.status === 'Rejected' && status !== 'Rejected') {
           await prisma.employee.update({
             where: { id: emp.id },
-            data: { [balanceField]: Math.max(0, emp[balanceField] - existing.days) }
+            data: { [balanceField]: Math.max(0, currentBal - existing.days) }
           });
         }
       }

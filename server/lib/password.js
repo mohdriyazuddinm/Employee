@@ -56,8 +56,11 @@ export const EMPLOYEE_SUMMARY_SELECT = {
   bankIfsc: true,
   bankAccountHolder: true,
   annualLeaveBalance: true,
+  plannedLeaveBalance: true,
   sickLeaveBalance: true,
   casualLeaveBalance: true,
+  maternalLeaveBalance: true,
+  paternalLeaveBalance: true,
   compOffBalance: true,
   wfhBalance: true,
   createdAt: true,
@@ -96,6 +99,9 @@ export function sanitizeEmployee(employee) {
   } = employee;
   return {
     ...safeFields,
+    plannedLeaveBalance: safeFields.plannedLeaveBalance ?? 12,
+    maternalLeaveBalance: safeFields.maternalLeaveBalance ?? 180,
+    paternalLeaveBalance: safeFields.paternalLeaveBalance ?? 15,
     photoUrl: resolvePublicPhotoUrl(employee),
     hasPassword: Boolean(passwordHash)
   };

@@ -221,11 +221,28 @@ export function fetchHrmsWorkspace() {
   return hrmsFetch('/workspace');
 }
 
-export function applyLeaveRequest(payload) {
+export function applyLeaveRequest({
+  leaveType,
+  daySession = 'Full Day',
+  startDate,
+  endDate,
+  startDateLabel,
+  endDateLabel,
+  reason,
+  medicalFile
+}) {
+  const fd = new FormData();
+  fd.append('leaveType', leaveType);
+  fd.append('daySession', daySession);
+  if (startDate) fd.append('startDate', startDate);
+  if (endDate) fd.append('endDate', endDate);
+  if (startDateLabel) fd.append('startDateLabel', startDateLabel);
+  if (endDateLabel) fd.append('endDateLabel', endDateLabel);
+  fd.append('reason', reason);
+  if (medicalFile) fd.append('medicalDocument', medicalFile);
   return hrmsFetch('/leaves', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
+    body: fd
   });
 }
 

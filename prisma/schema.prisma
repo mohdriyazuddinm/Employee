@@ -30,27 +30,33 @@ model Employee {
   bankAccountNumber   String?
   bankIfsc            String?
   bankAccountHolder   String?
-  annualLeaveBalance  Float     @default(14)
-  sickLeaveBalance    Float     @default(8)
-  casualLeaveBalance  Float     @default(6)
-  compOffBalance      Float     @default(2)
-  wfhBalance          Float     @default(4)
+  annualLeaveBalance   Float     @default(14)
+  plannedLeaveBalance  Float?    @default(12)
+  sickLeaveBalance     Float     @default(8)
+  casualLeaveBalance   Float     @default(6)
+  maternalLeaveBalance Float?    @default(180)
+  paternalLeaveBalance Float?    @default(15)
+  compOffBalance       Float     @default(2)
+  wfhBalance           Float     @default(4)
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 }
 
 model LeaveRequest {
-  id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  employeeId   String   @db.ObjectId
-  leaveType    String   // Annual | Sick | Casual | Comp-Off | WFH
-  startDate    DateTime
-  endDate      DateTime
-  days         Float
-  reason       String
-  status       String   @default("Pending") // Pending | Approved | Rejected
-  approverName String   @default("Department Manager")
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                  String   @id @default(auto()) @map("_id") @db.ObjectId
+  employeeId          String   @db.ObjectId
+  leaveType           String   // Annual | Planned | Sick | Casual | Maternal | Paternal | Comp-Off | WFH
+  daySession          String?  @default("Full Day") // Full Day | First Half | Second Half
+  startDate           DateTime
+  endDate             DateTime
+  days                Float
+  reason              String
+  medicalDocumentUrl  String?
+  medicalDocumentName String?
+  status              String   @default("Pending") // Pending | Approved | Rejected
+  approverName        String   @default("Department Manager")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   @@index([employeeId])
 }

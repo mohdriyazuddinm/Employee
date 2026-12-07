@@ -8,6 +8,9 @@ import {
   HOLIDAY_CALENDAR,
   SHIFT_SCHEDULES,
   OFFICE_COORDS,
+  LEAVE_TOTAL_QUOTAS,
+  getLeaveBalanceField,
+  findOverlappingHoliday,
   ensureEmployeeHrmsData
 } from '../lib/hrmsSeed.js';
 import hrmsAdminRouter from './hrmsAdmin.js';
@@ -41,22 +44,21 @@ function formatTimeNow() {
   });
 }
 
-function getBalanceField(leaveType) {
-  switch (leaveType) {
-    case 'Annual':
-      return 'annualLeaveBalance';
-    case 'Sick':
-      return 'sickLeaveBalance';
-    case 'Casual':
-      return 'casualLeaveBalance';
-    case 'Comp-Off':
-      return 'compOffBalance';
-    case 'WFH':
-      return 'wfhBalance';
-    default:
-      return null;
+function toYmdDate(input, label) {
+  if (label && /^\d{4}-\d{2}-\d{2}$/.test(String(label).trim())) {
+    return String(label).trim();
   }
+  const d = new Date(input);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().split('T')[0];
 }
+
+const ALLOWED_MEDICAL_MIME = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp'
+]);
 
 // Middleware: authenticate logged-in employee
 async function requireEmployeeAuth(req, res, next) {
@@ -130,6 +132,7 @@ router.get('/workspace', async (req, res) => {
       data: {
         employee: sanitizeEmployee(req.employee),
         holidays: HOLIDAY_CALENDAR,
+        leaveQuotas: LEAVE_TOTAL_QUOTAS,
         shifts: SHIFT_SCHEDULES,
         officeCoords: OFFICE_COORDS,
         leaves,
@@ -152,27 +155,90 @@ router.get('/workspace', async (req, res) => {
 });
 
 // --- 1. LEAVE & TIME OFF ---
-router.post('/leaves', async (req, res) => {
+router.post('/leaves', upload.single('medicalDocument'), async (req, res) => {
   try {
-    const { leaveType, startDate, endDate, reason } = req.body || {};
-    if (!leaveType || !startDate || !endDate || !reason?.trim()) {
+    const {
+      leaveType,
+      daySession = 'Full Day',
+      startDate,
+      endDate,
+      startDateLabel,
+      endDateLabel,
+      reason
+    } = req.body || {};
+
+    if (!leaveType || (!startDate && !startDateLabel) || (!endDate && !endDateLabel) || !reason?.trim()) {
       return res.status(400).json({ success: false, message: 'Leave type, dates, and reason are required.' });
     }
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
-    if (end < start) {
+    const startYmd = toYmdDate(startDate, startDateLabel);
+    const endYmd = toYmdDate(endDate, endDateLabel);
+    if (!startYmd || !endYmd) {
+      return res.status(400).json({ success: false, message: 'Invalid start or end date.' });
+    }
+    if (endYmd < startYmd) {
       return res.status(400).json({ success: false, message: 'End date cannot be earlier than start date.' });
     }
 
-    const diffMs = Math.abs(end.setHours(0, 0, 0, 0) - start.setHours(0, 0, 0, 0));
-    const days = Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1;
-
-    const balanceField = getBalanceField(leaveType);
-    if (balanceField && req.employee[balanceField] < days) {
+    // Disallow applying leave on any company holiday
+    const overlappingHoliday = findOverlappingHoliday(startYmd, endYmd);
+    if (overlappingHoliday) {
       return res.status(400).json({
         success: false,
-        message: `Insufficient ${leaveType} balance (${req.employee[balanceField]} days available, ${days} requested).`
+        message: `Leave cannot be applied on a company holiday (${overlappingHoliday.name} on ${overlappingHoliday.date}).`
+      });
+    }
+
+    const normalizedSession = ['Full Day', 'First Half', 'Second Half'].includes(daySession)
+      ? daySession
+      : 'Full Day';
+
+    let days;
+    if (normalizedSession === 'First Half' || normalizedSession === 'Second Half') {
+      if (startYmd !== endYmd) {
+        return res.status(400).json({
+          success: false,
+          message: `${normalizedSession} leave applies to a single date. Keep Start Date and End Date the same.`
+        });
+      }
+      days = 0.5;
+    } else {
+      const startUtc = new Date(`${startYmd}T12:00:00.000Z`);
+      const endUtc = new Date(`${endYmd}T12:00:00.000Z`);
+      days = Math.round((endUtc - startUtc) / (1000 * 60 * 60 * 24)) + 1;
+    }
+
+    // Require medical document when Sick Leave > 2 days
+    if (leaveType === 'Sick' && days > 2 && !req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'Medical certificate / document upload is required for Sick Leave exceeding 2 days.'
+      });
+    }
+
+    let medicalDocumentUrl = null;
+    let medicalDocumentName = null;
+    if (req.file) {
+      if (!ALLOWED_MEDICAL_MIME.has(req.file.mimetype)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Medical document must be a PDF, JPG, PNG, or WEBP file (max 5MB).'
+        });
+      }
+      const uploaded = await uploadEmployeePhoto(req.file);
+      medicalDocumentUrl = uploaded.photoUrl;
+      medicalDocumentName = req.file.originalname || 'medical-document';
+    }
+
+    const balanceField = getLeaveBalanceField(leaveType);
+    const availableBalance = balanceField
+      ? (req.employee[balanceField] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0)
+      : 0;
+
+    if (balanceField && availableBalance < days) {
+      return res.status(400).json({
+        success: false,
+        message: `Insufficient ${leaveType} balance (${availableBalance} days available, ${days} requested).`
       });
     }
 
@@ -180,10 +246,13 @@ router.post('/leaves', async (req, res) => {
       data: {
         employeeId: req.employee.id,
         leaveType,
-        startDate: new Date(startDate),
-        endDate: new Date(endDate),
+        daySession: normalizedSession,
+        startDate: new Date(`${startYmd}T12:00:00.000Z`),
+        endDate: new Date(`${endYmd}T12:00:00.000Z`),
         days,
         reason: reason.trim(),
+        medicalDocumentUrl,
+        medicalDocumentName,
         status: leaveType === 'WFH' ? 'Approved' : 'Pending',
         approverName: req.employee.managerName || 'VP of Operations'
       }
@@ -192,7 +261,7 @@ router.post('/leaves', async (req, res) => {
     if (balanceField) {
       await prisma.employee.update({
         where: { id: req.employee.id },
-        data: { [balanceField]: Math.max(0, req.employee[balanceField] - days) }
+        data: { [balanceField]: Math.max(0, availableBalance - days) }
       });
     }
 
@@ -210,11 +279,12 @@ router.delete('/leaves/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Leave request not found.' });
     }
 
-    const balanceField = getBalanceField(existing.leaveType);
+    const balanceField = getLeaveBalanceField(existing.leaveType);
     if (balanceField && existing.status !== 'Rejected') {
+      const currentVal = req.employee[balanceField] ?? LEAVE_TOTAL_QUOTAS[existing.leaveType] ?? 0;
       await prisma.employee.update({
         where: { id: req.employee.id },
-        data: { [balanceField]: req.employee[balanceField] + existing.days }
+        data: { [balanceField]: currentVal + existing.days }
       });
     }
 

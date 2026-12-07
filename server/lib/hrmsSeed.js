@@ -17,6 +17,36 @@ export const SHIFT_SCHEDULES = [
   { id: 's5', day: 'Friday', shift: 'Hybrid Flex', timing: '09:30 AM - 06:00 PM', mode: 'WFH Allowed' }
 ];
 
+export const LEAVE_TOTAL_QUOTAS = {
+  Annual: 14,
+  Planned: 12,
+  Sick: 8,
+  Casual: 6,
+  Maternal: 180,
+  Paternal: 15,
+  'Comp-Off': 2,
+  WFH: 4
+};
+
+const BALANCE_FIELD_MAP = {
+  Annual: 'annualLeaveBalance',
+  Planned: 'plannedLeaveBalance',
+  Sick: 'sickLeaveBalance',
+  Casual: 'casualLeaveBalance',
+  Maternal: 'maternalLeaveBalance',
+  Paternal: 'paternalLeaveBalance',
+  'Comp-Off': 'compOffBalance',
+  WFH: 'wfhBalance'
+};
+
+export function getLeaveBalanceField(leaveType) {
+  return BALANCE_FIELD_MAP[leaveType] || null;
+}
+
+export function findOverlappingHoliday(startYmd, endYmd) {
+  return HOLIDAY_CALENDAR.find((h) => h.date >= startYmd && h.date <= endYmd) || null;
+}
+
 export const OFFICE_COORDS = {
   name: 'Hyderabad HQ - HITEC City',
   latitude: 17.4401,
