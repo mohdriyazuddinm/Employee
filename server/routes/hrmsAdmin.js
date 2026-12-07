@@ -310,4 +310,41 @@ router.patch('/tickets/:id', async (req, res) => {
   }
 });
 
+// PATCH /api/hrms/admin/employees/:id/assignment — Assign Department, Role & Reporting Manager
+router.patch('/employees/:id/assignment', async (req, res) => {
+  try {
+    const { department, designation, managerName } = req.body || {};
+    const cleanDept = String(department || '').trim();
+    const cleanRole = String(designation || '').trim();
+
+    if (!cleanDept || !cleanRole) {
+      return res.status(400).json({
+        success: false,
+        message: 'Both Department and Role / Designation are required.'
+      });
+    }
+
+    const existing = await prisma.employee.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+
+    const updated = await prisma.employee.update({
+      where: { id: existing.id },
+      data: {
+        department: cleanDept,
+        designation: cleanRole,
+        ...(managerName !== undefined && String(managerName).trim()
+          ? { managerName: String(managerName).trim() }
+          : {})
+      }
+    });
+
+    res.json({ success: true, data: sanitizeEmployee(updated) });
+  } catch (err) {
+    console.error('[PATCH /api/hrms/admin/employees/:id/assignment]', err);
+    res.status(500).json({ success: false, message: 'Failed to assign department and role.' });
+  }
+});
+
 export default router;

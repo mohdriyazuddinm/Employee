@@ -179,15 +179,17 @@ router.post('/', upload.single('photo'), async (req, res) => {
       emailVerificationToken
     } = req.body;
 
-    if (!name || !email || !designation || !department || !dateOfJoining) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const isOnboarding = onboardingMode === 'true';
+
+    if (!name || !normalizedEmail || !dateOfJoining || (!isOnboarding && (!designation || !department))) {
       return res.status(400).json({
         success: false,
-        message: 'Name, email, designation, department, and dateOfJoining are required.'
+        message: isOnboarding
+          ? 'Name, email, and date of joining are required.'
+          : 'Name, email, designation, department, and dateOfJoining are required.'
       });
     }
-
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const isOnboarding = onboardingMode === 'true';
 
     if (isOnboarding && !verifyEmailToken(normalizedEmail, emailVerificationToken)) {
       return res.status(403).json({
@@ -238,14 +240,17 @@ router.post('/', upload.single('photo'), async (req, res) => {
 
     const uploadResult = await uploadEmployeePhoto(req.file);
 
+    const finalDesignation = String(designation || '').trim() || 'Pending Assignment';
+    const finalDepartment = String(department || '').trim() || 'Unassigned';
+
     const employee = await prisma.employee.create({
       data: {
         name: String(name).trim(),
         email: normalizedEmail,
         userId: finalUserId,
         passwordHash: password ? hashPassword(password) : null,
-        designation: String(designation).trim(),
-        department: String(department).trim(),
+        designation: finalDesignation,
+        department: finalDepartment,
         dateOfJoining: new Date(dateOfJoining),
         photoUrl: uploadResult.photoUrl,
         photoKey: uploadResult.photoKey

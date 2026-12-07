@@ -160,8 +160,8 @@ function buildEmployeeFormData({
   if (password) {
     formData.append('password', password);
   }
-  formData.append('designation', designation.trim());
-  formData.append('department', department);
+  formData.append('designation', String(designation || '').trim());
+  formData.append('department', String(department || '').trim());
   formData.append(
     'dateOfJoining',
     dateOfJoining instanceof Date ? dateOfJoining.toISOString() : new Date(dateOfJoining).toISOString()
@@ -387,6 +387,14 @@ export function adminUpdateOkrReview(id, payload) {
 
 export function adminUpdateTicket(id, payload) {
   return adminHrmsFetch(`/tickets/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function adminAssignDepartmentRole(id, payload) {
+  return adminHrmsFetch(`/employees/${id}/assignment`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)

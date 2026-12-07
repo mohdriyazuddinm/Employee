@@ -13,7 +13,8 @@ export default function EmployeeCardGrid({
   employees,
   loading,
   onEdit,
-  onDelete
+  onDelete,
+  onAssign
 }) {
   if (loading) {
     return (
@@ -93,7 +94,17 @@ export default function EmployeeCardGrid({
                 </div>
               </div>
 
-              <div className="flex justify-content-end gap-2 pt-1">
+              <div className="flex justify-content-end gap-2 pt-1 flex-wrap">
+                {onAssign && (
+                  <Button
+                    label="Assign"
+                    icon="pi pi-briefcase"
+                    size="small"
+                    outlined
+                    severity="warning"
+                    onClick={() => onAssign(emp)}
+                  />
+                )}
                 <Button
                   label="Edit"
                   icon="pi pi-pencil"

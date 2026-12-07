@@ -15,7 +15,8 @@ export default function EmployeeTable({
   loading,
   onEdit,
   onDelete,
-  onInspect
+  onInspect,
+  onAssign
 }) {
   const employeeBodyTemplate = (row) => (
     <div className="flex align-items-center gap-3">
@@ -44,6 +45,18 @@ export default function EmployeeTable({
 
   const actionsBodyTemplate = (row) => (
     <div className="flex align-items-center gap-2">
+      {onAssign && (
+        <Button
+          icon="pi pi-briefcase"
+          rounded
+          outlined
+          severity="warning"
+          size="small"
+          onClick={() => onAssign(row)}
+          tooltip="Assign Department & Role"
+          tooltipOptions={{ position: 'top' }}
+        />
+      )}
       {onInspect && (
         <Button
           icon="pi pi-eye"

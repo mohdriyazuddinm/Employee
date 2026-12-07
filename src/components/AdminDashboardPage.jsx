@@ -5,13 +5,16 @@ import { Dropdown } from 'primereact/dropdown';
 import { SelectButton } from 'primereact/selectbutton';
 import { Tag } from 'primereact/tag';
 import { Sidebar } from 'primereact/sidebar';
+import { Dialog } from 'primereact/dialog';
 import EmployeeTable from './EmployeeTable.jsx';
 import EmployeeCardGrid from './EmployeeCardGrid.jsx';
 import ThemeSwitcher from './ThemeSwitcher.jsx';
 import AdminHrmsConsole from './hrms/AdminHrmsConsole.jsx';
-import { fetchAdminHrmsOverview } from '../services/employeeApi.js';
+import { fetchAdminHrmsOverview, adminAssignDepartmentRole } from '../services/employeeApi.js';
 import {
   DEPARTMENT_FILTER_OPTIONS,
+  DEPARTMENT_DROPDOWN_OPTIONS,
+  ROLE_PRESET_OPTIONS,
   getDepartmentSeverity
 } from '../constants/departments.js';
 
@@ -59,6 +62,13 @@ export default function AdminDashboardPage({
   const [hrmsData, setHrmsData] = useState(null);
   const [hrmsLoading, setHrmsLoading] = useState(true);
   const [hrmsError, setHrmsError] = useState('');
+
+  // Quick Assign Department & Role Modal State
+  const [assignTarget, setAssignTarget] = useState(null);
+  const [assignDepartment, setAssignDepartment] = useState('');
+  const [assignRole, setAssignRole] = useState('');
+  const [assignManager, setAssignManager] = useState('');
+  const [savingAssign, setSavingAssign] = useState(false);
 
   const loadHrmsOverview = useCallback(async () => {
     setHrmsLoading(true);
@@ -154,6 +164,66 @@ export default function AdminDashboardPage({
       life: 4000
     });
   };
+
+  const openAssignDialog = (emp) => {
+    setAssignTarget(emp);
+    setAssignDepartment(emp.department === 'Unassigned' ? 'Engineering' : emp.department || '');
+    setAssignRole(emp.designation === 'Pending Assignment' ? '' : emp.designation || '');
+    setAssignManager(emp.managerName || 'VP of Operations');
+  };
+
+  const handleSaveAssignment = async (e) => {
+    e.preventDefault();
+    if (!assignTarget) return;
+    if (!assignDepartment.trim() || !assignRole.trim()) {
+      toast?.current?.show({
+        severity: 'warn',
+        summary: 'Required Fields',
+        detail: 'Please select or enter both Department and Role.',
+        life: 3500
+      });
+      return;
+    }
+
+    setSavingAssign(true);
+    try {
+      await adminAssignDepartmentRole(assignTarget.id, {
+        department: assignDepartment.trim(),
+        designation: assignRole.trim(),
+        managerName: assignManager.trim()
+      });
+      toast?.current?.show({
+        severity: 'success',
+        summary: 'Department & Role Assigned',
+        detail: `${assignTarget.name} assigned to ${assignDepartment.trim()} (${assignRole.trim()}).`,
+        life: 4000
+      });
+      setAssignTarget(null);
+      await handleFullRefresh();
+    } catch (err) {
+      toast?.current?.show({
+        severity: 'error',
+        summary: 'Assignment Failed',
+        detail: err.message,
+        life: 4500
+      });
+    } finally {
+      setSavingAssign(false);
+    }
+  };
+
+  const dynamicDepartmentFilterOptions = useMemo(() => {
+    const known = new Set(DEPARTMENT_FILTER_OPTIONS.map((o) => o.value));
+    const extras = [];
+    const sourceList = hrmsData?.employees?.length ? hrmsData.employees : employees;
+    sourceList.forEach((emp) => {
+      if (emp.department && !known.has(emp.department)) {
+        known.add(emp.department);
+        extras.push({ label: emp.department, value: emp.department });
+      }
+    });
+    return [...DEPARTMENT_FILTER_OPTIONS, ...extras];
+  }, [hrmsData, employees]);
 
   const employeeFilterOptions = useMemo(() => {
     const sourceList = hrmsData?.employees?.length ? hrmsData.employees : employees;
@@ -482,7 +552,7 @@ export default function AdminDashboardPage({
 
                     <Dropdown
                       value={selectedDepartment}
-                      options={DEPARTMENT_FILTER_OPTIONS}
+                      options={dynamicDepartmentFilterOptions}
                       onChange={(e) => setSelectedDepartment(e.value)}
                       placeholder="Filter Department"
                       style={{ minWidth: '190px' }}
@@ -518,6 +588,7 @@ export default function AdminDashboardPage({
                     onEdit={onEdit}
                     onDelete={onDelete}
                     onInspect={handleInspectEmployee}
+                    onAssign={openAssignDialog}
                   />
                 ) : (
                   <EmployeeCardGrid
@@ -525,6 +596,7 @@ export default function AdminDashboardPage({
                     loading={loading}
                     onEdit={onEdit}
                     onDelete={onDelete}
+                    onAssign={openAssignDialog}
                   />
                 )}
               </>
@@ -544,6 +616,52 @@ export default function AdminDashboardPage({
           </div>
         </main>
       </div>
+
+      {/* Quick Assign Department & Role Modal */}
+      <Dialog
+        header={`Assign Department & Role — ${assignTarget?.name || ''}`}
+        visible={Boolean(assignTarget)}
+        onHide={() => setAssignTarget(null)}
+        style={{ width: '460px', maxWidth: '94vw' }}
+      >
+        <form onSubmit={handleSaveAssignment} className="flex flex-column gap-3 pt-2">
+          <div>
+            <label className="text-xs font-bold block mb-1">Department (Select or Type Custom) *</label>
+            <Dropdown
+              value={assignDepartment}
+              options={DEPARTMENT_DROPDOWN_OPTIONS}
+              editable
+              onChange={(e) => setAssignDepartment(e.value || '')}
+              placeholder="e.g. Engineering, DevOps, Cloud Support"
+              className="w-full"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-bold block mb-1">Role / Designation (Select or Type Custom) *</label>
+            <Dropdown
+              value={assignRole}
+              options={ROLE_PRESET_OPTIONS}
+              editable
+              onChange={(e) => setAssignRole(e.value || '')}
+              placeholder="e.g. Senior Cloud Engineer"
+              className="w-full"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-bold block mb-1">Reporting Manager</label>
+            <InputText
+              value={assignManager}
+              onChange={(e) => setAssignManager(e.target.value)}
+              placeholder="e.g. VP of Operations"
+              className="w-full custom-input"
+            />
+          </div>
+          <div className="flex justify-content-end gap-2 pt-2">
+            <Button type="button" label="Cancel" text severity="secondary" onClick={() => setAssignTarget(null)} />
+            <Button type="submit" label="Save Assignment" icon="pi pi-check" loading={savingAssign} className="btn-primary-emerald" />
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }

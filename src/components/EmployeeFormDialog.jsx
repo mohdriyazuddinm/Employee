@@ -6,7 +6,7 @@ import { Calendar } from 'primereact/calendar';
 import { FileUpload } from 'primereact/fileupload';
 import { Avatar } from 'primereact/avatar';
 import { Button } from 'primereact/button';
-import { DEPARTMENT_DROPDOWN_OPTIONS, getInitials } from '../constants/departments.js';
+import { DEPARTMENT_DROPDOWN_OPTIONS, ROLE_PRESET_OPTIONS, getInitials } from '../constants/departments.js';
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 
@@ -227,14 +227,15 @@ export default function EmployeeFormDialog({
 
           <div className="col-12 md:col-6 flex flex-column gap-2">
             <label htmlFor="emp-designation" className="font-semibold text-sm text-800">
-              Designation / Job Title <span className="text-red-500">*</span>
+              Role / Designation <span className="text-red-500">*</span>
             </label>
-            <InputText
-              id="emp-designation"
+            <Dropdown
+              inputId="emp-designation"
               value={designation}
-              onChange={(e) => setDesignation(e.target.value)}
-              placeholder="e.g. Senior Software Engineer"
-              required
+              options={ROLE_PRESET_OPTIONS}
+              editable
+              onChange={(e) => setDesignation(e.value || '')}
+              placeholder="Select or type custom role"
               className="w-full"
             />
           </div>
@@ -247,8 +248,9 @@ export default function EmployeeFormDialog({
               inputId="emp-dept"
               value={department}
               options={DEPARTMENT_DROPDOWN_OPTIONS}
-              onChange={(e) => setDepartment(e.value)}
-              placeholder="Select Department"
+              editable
+              onChange={(e) => setDepartment(e.value || '')}
+              placeholder="Select or type department"
               className="w-full"
             />
           </div>

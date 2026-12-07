@@ -17,13 +17,29 @@ export const DEPARTMENT_DROPDOWN_OPTIONS = DEPARTMENTS.map((dept) => ({
   value: dept
 }));
 
+export const ROLE_PRESET_OPTIONS = [
+  'Software Engineer',
+  'Full-Stack Developer',
+  'Cloud Engineer',
+  'DevOps Engineer',
+  'QA Engineer',
+  'UI/UX Designer',
+  'Product Manager',
+  'HR Specialist',
+  'Finance Analyst',
+  'Operations Associate',
+  'Sales Executive',
+  'Marketing Strategist'
+];
+
 const SEVERITY_MAP = {
   Engineering: 'info',
   HR: 'warning',
   Operations: 'success',
   Sales: 'danger',
   Finance: 'secondary',
-  Marketing: 'contrast'
+  Marketing: 'contrast',
+  Unassigned: 'warning'
 };
 
 export function getDepartmentSeverity(department) {

@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Card } from 'primereact/card';
 import { InputText } from 'primereact/inputtext';
 import { Password } from 'primereact/password';
-import { Dropdown } from 'primereact/dropdown';
 import { Calendar } from 'primereact/calendar';
 import { FileUpload } from 'primereact/fileupload';
 import { Avatar } from 'primereact/avatar';
@@ -12,7 +11,6 @@ import { Steps } from 'primereact/steps';
 import { Message } from 'primereact/message';
 import ThemeSwitcher from './ThemeSwitcher.jsx';
 import {
-  DEPARTMENT_DROPDOWN_OPTIONS,
   getInitials,
   formatJoiningDate
 } from '../constants/departments.js';
@@ -31,7 +29,7 @@ const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 const STEP_ITEMS = [
   { label: 'Details & ID' },
   { label: 'Verify OTP' },
-  { label: 'Dept & Photo' }
+  { label: 'Finish Setup' }
 ];
 
 export default function OnboardingLandingPage({
@@ -77,7 +75,6 @@ export default function OnboardingLandingPage({
   const [userId, setUserId] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [email, setEmail] = useState('');
-  const [department, setDepartment] = useState('Engineering');
   const [dateOfJoining, setDateOfJoining] = useState(new Date());
   const [photoFile, setPhotoFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -398,7 +395,7 @@ export default function OnboardingLandingPage({
       toast.current?.show({
         severity: 'success',
         summary: 'Email Verified',
-        detail: 'Email verified! Complete your User ID, department, and photo to finish sign-up.',
+        detail: 'Email verified! Complete your User ID, joining date, and photo to finish sign-up.',
         life: 4000
       });
     } catch (err) {
@@ -468,10 +465,6 @@ export default function OnboardingLandingPage({
       setFormError('Please verify your email address with the 6-digit OTP first.');
       return;
     }
-    if (!department) {
-      setFormError('Please select your department.');
-      return;
-    }
     if (!dateOfJoining) {
       setFormError('Please select your Date of Joining.');
       return;
@@ -484,8 +477,8 @@ export default function OnboardingLandingPage({
         email: email.trim().toLowerCase(),
         userId: cleanUid,
         password: signupPassword,
-        designation: designation.trim() || `${department} Specialist`,
-        department,
+        designation: designation.trim(),
+        department: '',
         dateOfJoining,
         photoFile,
         onboardingMode: true,
@@ -1093,15 +1086,13 @@ export default function OnboardingLandingPage({
                       <div className="col-12 md:col-6 flex flex-column gap-2">
                         <label htmlFor="onboard-role" className="font-semibold text-xs text-800 flex align-items-center gap-2">
                           <i className="pi pi-briefcase theme-accent-text font-bold" />
-                          <span>Designation / Role</span>
-                          <span className="text-red-500">*</span>
+                          <span>Designation / Role (Optional)</span>
                         </label>
                         <InputText
                           id="onboard-role"
                           value={designation}
                           onChange={(e) => setDesignation(e.target.value)}
-                          placeholder="e.g. Full-Stack Engineer"
-                          required
+                          placeholder="Assigned by Admin if blank"
                           className="w-full custom-input"
                         />
                       </div>
@@ -1293,25 +1284,9 @@ export default function OnboardingLandingPage({
                       )}
                     </div>
 
-                    {/* Department Dropdown & PrimeReact Calendar */}
+                    {/* Joining Date (Department & Role assigned by Admin) */}
                     <div className="grid">
-                      <div className="col-12 md:col-6 flex flex-column gap-2">
-                        <label htmlFor="onboard-dept" className="font-semibold text-xs text-800 flex align-items-center gap-2">
-                          <i className="pi pi-building theme-accent-text font-bold" />
-                          <span>Department</span>
-                          <span className="text-red-500">*</span>
-                        </label>
-                        <Dropdown
-                          inputId="onboard-dept"
-                          value={department}
-                          options={DEPARTMENT_DROPDOWN_OPTIONS}
-                          onChange={(e) => setDepartment(e.value)}
-                          placeholder="Select Department"
-                          className="w-full"
-                        />
-                      </div>
-
-                      <div className="col-12 md:col-6 flex flex-column gap-2">
+                      <div className="col-12 flex flex-column gap-2">
                         <label htmlFor="onboard-doj" className="font-semibold text-xs text-800 flex align-items-center gap-2">
                           <i className="pi pi-calendar theme-accent-text font-bold" />
                           <span>Date of Joining</span>
@@ -1325,6 +1300,9 @@ export default function OnboardingLandingPage({
                           dateFormat="M dd, yy"
                           className="w-full"
                         />
+                        <small className="text-500 text-xs">
+                          Department &amp; official role are assigned by Admin after sign-up.
+                        </small>
                       </div>
                     </div>
 
