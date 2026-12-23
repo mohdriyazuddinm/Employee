@@ -1,16 +1,22 @@
 import prisma from './prisma.js';
 
 export const HOLIDAY_CALENDAR = [
-  { id: 'h1', date: '2026-12-25', day: 'Friday', name: 'Christmas Day', type: 'Public Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
-  { id: 'h2', date: '2027-01-01', day: 'Friday', name: 'New Year\'s Day', type: 'Public Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
-  { id: 'h3', date: '2027-01-14', day: 'Thursday', name: 'Sankranti / Pongal', type: 'Regional Holiday', kind: 'MANDATORY', location: 'Hyderabad HQ', recurring: true },
-  { id: 'h4', date: '2027-01-26', day: 'Tuesday', name: 'Republic Day', type: 'National Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
-  { id: 'h5', date: '2027-03-04', day: 'Thursday', name: 'Holi Festival', type: 'Public Holiday', kind: 'MANDATORY', location: 'All Offices', recurring: true },
-  { id: 'h6', date: '2027-03-20', day: 'Saturday', name: 'Eid-ul-Fitr', type: 'Optional / Cultural', kind: 'OPTIONAL', location: 'All Offices', recurring: true },
-  { id: 'h7', date: '2026-12-26', day: 'Saturday', name: 'Boxing Day (Optional)', type: 'Optional / Cultural', kind: 'OPTIONAL', location: 'All Offices', recurring: true },
-  { id: 'h8', date: '2027-04-14', day: 'Wednesday', name: 'Ambedkar Jayanti / Vishu', type: 'Optional / Cultural', kind: 'OPTIONAL', location: 'All Offices', recurring: true },
-  { id: 'h9', date: '2027-05-01', day: 'Saturday', name: 'May Day / Labour Day', type: 'Regional Holiday', kind: 'MANDATORY', location: 'Bengaluru', recurring: true }
+  { id: 'h1', date: '2026-12-25', day: 'Friday', name: 'Christmas Day', type: 'Public Holiday', kind: 'MANDATORY', scope: 'GLOBAL', target: 'All Offices', location: 'All Offices', adopted: true, recurring: true },
+  { id: 'h2', date: '2026-12-26', day: 'Saturday', name: 'Boxing Day (Optional)', type: 'Optional / Cultural', kind: 'OPTIONAL', scope: 'GLOBAL', target: 'All Offices', location: 'All Offices', adopted: true, recurring: true },
+  { id: 'h3', date: '2026-12-31', day: 'Thursday', name: 'US Year-End Client Shutoff', type: 'Client Holiday', kind: 'MANDATORY', scope: 'CLIENT', target: 'US FinTech Client', location: 'Client: US FinTech Client', adopted: true, recurring: true },
+  { id: 'h4', date: '2027-01-01', day: 'Friday', name: 'New Year\'s Day', type: 'Public Holiday', kind: 'MANDATORY', scope: 'GLOBAL', target: 'All Offices', location: 'All Offices', adopted: true, recurring: true },
+  { id: 'h5', date: '2027-01-14', day: 'Thursday', name: 'Sankranti / Pongal', type: 'Regional Holiday', kind: 'MANDATORY', scope: 'LOCATION', target: 'Hyderabad HQ', location: 'Hyderabad HQ', adopted: true, recurring: true },
+  { id: 'h6', date: '2027-01-26', day: 'Tuesday', name: 'Republic Day', type: 'National Holiday', kind: 'MANDATORY', scope: 'GLOBAL', target: 'All Offices', location: 'All Offices', adopted: true, recurring: true },
+  { id: 'h7', date: '2027-03-04', day: 'Thursday', name: 'Holi Festival', type: 'Public Holiday', kind: 'MANDATORY', scope: 'GLOBAL', target: 'All Offices', location: 'All Offices', adopted: true, recurring: true },
+  { id: 'h8', date: '2027-03-20', day: 'Saturday', name: 'Eid-ul-Fitr', type: 'Optional / Cultural', kind: 'OPTIONAL', scope: 'GLOBAL', target: 'All Offices', location: 'All Offices', adopted: true, recurring: true },
+  { id: 'h9', date: '2027-04-14', day: 'Wednesday', name: 'Ambedkar Jayanti / Vishu', type: 'Optional / Cultural', kind: 'OPTIONAL', scope: 'GLOBAL', target: 'All Offices', location: 'All Offices', adopted: true, recurring: true },
+  { id: 'h10', date: '2027-05-01', day: 'Saturday', name: 'May Day / Karnataka Day', type: 'Regional Holiday', kind: 'MANDATORY', scope: 'LOCATION', target: 'Bengaluru', location: 'Bengaluru', adopted: true, recurring: true },
+  { id: 'h11', date: '2027-05-03', day: 'Monday', name: 'UK Early May Bank Holiday', type: 'Client Holiday', kind: 'MANDATORY', scope: 'CLIENT', target: 'UK Retail Client', location: 'Client: UK Retail Client', adopted: true, recurring: true },
+  { id: 'h12', date: '2027-08-15', day: 'Sunday', name: 'Maharashtra Regional Holiday', type: 'Regional Holiday', kind: 'MANDATORY', scope: 'LOCATION', target: 'Mumbai', location: 'Mumbai', adopted: false, recurring: true }
 ];
+
+export const LOCATION_OPTIONS = ['All Offices', 'Hyderabad HQ', 'Bengaluru', 'Mumbai', 'Remote'];
+export const CLIENT_OPTIONS = ['Internal', 'US FinTech Client', 'UK Retail Client', 'EU Healthcare Client', 'APAC Banking Client'];
 
 export const OPTIONAL_HOLIDAY_QUOTA = 2;
 export const WEEKLY_OFF_DAYS = [0, 6]; // Sunday (0), Saturday (6)
@@ -27,7 +33,7 @@ export const SHIFT_SCHEDULES = [
 ];
 
 export const LEAVE_TOTAL_QUOTAS = {
-  Annual: 14,
+  Annual: 15,
   Planned: 12,
   Sick: 8,
   Casual: 6,
@@ -41,8 +47,8 @@ export const LEAVE_TOTAL_QUOTAS = {
 
 export const LEAVE_POLICY_RULES = {
   Annual: {
-    code: 'EL',
-    name: 'Annual / Earned Leave',
+    code: 'PL / EL',
+    name: 'Privilege / Earned Leave (PL / EL)',
     isPaid: true,
     accrualType: 'Monthly (Pro-rata)',
     accrualAmount: 1.25,
@@ -236,26 +242,194 @@ const BALANCE_FIELD_MAP = {
 };
 
 export function getLeaveBalanceField(leaveType) {
+  if (leaveType === 'Privilege') return BALANCE_FIELD_MAP.Annual;
   return BALANCE_FIELD_MAP[leaveType] || null;
 }
 
-export function getApplicableHolidays(employeeLocation = 'All Offices', selectedOptionalIds = []) {
-  const loc = String(employeeLocation || 'All Offices').toLowerCase();
-  const optionalSet = new Set(selectedOptionalIds || []);
-  return HOLIDAY_CALENDAR.filter((h) => {
-    const hLoc = String(h.location || 'All Offices').toLowerCase();
-    const locationMatches = hLoc === 'all offices' || loc.includes(hLoc) || hLoc.includes(loc);
-    if (!locationMatches) return false;
-    if (h.kind === 'OPTIONAL') {
-      return optionalSet.has(h.id);
-    }
-    return true;
-  });
+export function normalizeLeaveTypeKey(leaveType) {
+  if (leaveType === 'Privilege') return 'Annual';
+  return leaveType;
 }
 
-export function findOverlappingHoliday(startYmd, endYmd, employeeLocation = 'All Offices', selectedOptionalIds = []) {
-  const activeHolidays = getApplicableHolidays(employeeLocation, selectedOptionalIds);
+function formatDayOfWeek(ymd) {
+  const d = new Date(`${ymd}T12:00:00.000Z`);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+}
+
+export function formatHolidayDto(h) {
+  const scope = h.scope || 'GLOBAL';
+  const target = h.target || h.location || 'All Offices';
+  return {
+    id: h.id,
+    date: h.date,
+    day: h.day || formatDayOfWeek(h.date),
+    name: h.name,
+    type: h.type || (scope === 'CLIENT' ? 'Client Holiday' : scope === 'LOCATION' ? 'Regional Holiday' : 'Public Holiday'),
+    kind: h.kind || 'MANDATORY',
+    scope,
+    target,
+    location: scope === 'CLIENT' ? `Client: ${target}` : target,
+    adopted: h.adopted !== false,
+    recurring: h.recurring !== false
+  };
+}
+
+let holidaysSeeded = false;
+
+export async function ensureHolidayCalendarSeeded() {
+  if (holidaysSeeded) return;
+  const count = await prisma.holiday.count();
+  if (count === 0) {
+    await prisma.holiday.createMany({
+      data: HOLIDAY_CALENDAR.map((h) => ({
+        date: h.date,
+        name: h.name,
+        type: h.type,
+        kind: h.kind,
+        scope: h.scope,
+        target: h.target,
+        adopted: h.adopted !== false,
+        recurring: h.recurring !== false
+      }))
+    });
+  }
+  holidaysSeeded = true;
+}
+
+export async function getDbHolidays({ onlyAdopted = false } = {}) {
+  await ensureHolidayCalendarSeeded();
+  const rows = await prisma.holiday.findMany({
+    where: onlyAdopted ? { adopted: true } : {},
+    orderBy: { date: 'asc' }
+  });
+  return rows.map(formatHolidayDto);
+}
+
+export function getApplicableHolidays(
+  employeeLocation = 'All Offices',
+  selectedOptionalIds = [],
+  employeeClient = 'Internal',
+  holidaySource = HOLIDAY_CALENDAR
+) {
+  const loc = String(employeeLocation || 'All Offices').trim().toLowerCase();
+  const client = String(employeeClient || 'Internal').trim().toLowerCase();
+  const optionalSet = new Set(selectedOptionalIds || []);
+
+  return (holidaySource || HOLIDAY_CALENDAR)
+    .map(formatHolidayDto)
+    .filter((h) => {
+      if (h.adopted === false) return false;
+      const scope = (h.scope || 'GLOBAL').toUpperCase();
+      const target = String(h.target || 'All Offices').trim().toLowerCase();
+
+      let matches = false;
+      if (scope === 'GLOBAL' || target === 'all offices') {
+        matches = true;
+      } else if (scope === 'LOCATION') {
+        matches = loc === target || loc.includes(target) || target.includes(loc);
+      } else if (scope === 'CLIENT') {
+        matches = Boolean(client) && client !== 'internal' && (client === target || client.includes(target) || target.includes(client));
+      }
+
+      if (!matches) return false;
+      if (h.kind === 'OPTIONAL') {
+        return optionalSet.has(h.id);
+      }
+      return true;
+    });
+}
+
+export function findOverlappingHoliday(
+  startYmd,
+  endYmd,
+  employeeLocation = 'All Offices',
+  selectedOptionalIds = [],
+  employeeClient = 'Internal',
+  holidaySource = HOLIDAY_CALENDAR
+) {
+  const activeHolidays = getApplicableHolidays(employeeLocation, selectedOptionalIds, employeeClient, holidaySource);
   return activeHolidays.find((h) => h.date >= startYmd && h.date <= endYmd) || null;
+}
+
+/**
+ * Calculates opening leave balances when a new employee joins.
+ * Privilege/Planned/Casual/WFH are pro-rated by remaining calendar months;
+ * Sick/Bereavement/Maternity/Paternity are credited upfront; Comp-Off starts at 0.
+ */
+export function calculateJoiningLeaveCredits(dateOfJoining, mode = 'prorata') {
+  const doj = dateOfJoining ? new Date(dateOfJoining) : new Date();
+  const monthIdx = Number.isNaN(doj.getTime()) ? 0 : doj.getUTCMonth(); // 0..11
+  const remainingMonths = Math.max(1, 12 - monthIdx);
+  const factor = mode === 'full' ? 1 : remainingMonths / 12;
+  const roundHalf = (n) => Math.max(0.5, Math.round(n * 2) / 2);
+
+  return {
+    remainingMonths,
+    annualLeaveBalance: roundHalf(LEAVE_TOTAL_QUOTAS.Annual * factor),
+    plannedLeaveBalance: roundHalf(LEAVE_TOTAL_QUOTAS.Planned * factor),
+    casualLeaveBalance: roundHalf(LEAVE_TOTAL_QUOTAS.Casual * factor),
+    sickLeaveBalance: LEAVE_TOTAL_QUOTAS.Sick,
+    bereavementLeaveBalance: LEAVE_TOTAL_QUOTAS.Bereavement,
+    maternalLeaveBalance: LEAVE_TOTAL_QUOTAS.Maternal,
+    paternalLeaveBalance: LEAVE_TOTAL_QUOTAS.Paternal,
+    compOffBalance: 0,
+    wfhBalance: roundHalf(LEAVE_TOTAL_QUOTAS.WFH * factor)
+  };
+}
+
+export async function createNotification({
+  audience,
+  employeeId = null,
+  title,
+  message,
+  category = 'LEAVE',
+  refRequestId = null
+}) {
+  try {
+    return await prisma.notification.create({
+      data: {
+        audience,
+        employeeId,
+        title,
+        message,
+        category,
+        refRequestId,
+        isRead: false
+      }
+    });
+  } catch (err) {
+    console.warn('[Notification] Failed to persist notification:', err.message);
+    return null;
+  }
+}
+
+export async function createJoiningLeaveLedgerAndNotifications(employee) {
+  if (!employee?.id) return;
+  const dojLabel = employee.dateOfJoining ? new Date(employee.dateOfJoining).toISOString().split('T')[0] : 'today';
+  const ledgerRows = Object.entries(BALANCE_FIELD_MAP).map(([lt, field]) => ({
+    employeeId: employee.id,
+    leaveType: lt,
+    txnType: 'OPENING',
+    days: employee[field] ?? 0,
+    note: `Auto-credited on joining (${dojLabel})`
+  }));
+  await prisma.leaveLedger.createMany({ data: ledgerRows });
+  await Promise.all([
+    createNotification({
+      audience: 'EMPLOYEE',
+      employeeId: employee.id,
+      category: 'ONBOARDING',
+      title: 'Leave Account Auto-Credited',
+      message: `Welcome ${employee.name}! Credited ${employee.annualLeaveBalance}d Privilege, ${employee.casualLeaveBalance}d Casual, ${employee.sickLeaveBalance}d Sick + ${employee.location || 'Hyderabad HQ'} (${employee.clientName || 'Internal'}) holidays.`
+    }),
+    createNotification({
+      audience: 'ADMIN',
+      category: 'ONBOARDING',
+      title: `New Employee Onboarded: ${employee.name}`,
+      message: `Opening leave balances auto-credited for ${employee.location || 'Hyderabad HQ'} / ${employee.clientName || 'Internal'}.`
+    })
+  ]);
 }
 
 export const LEAVE_CANCELLATION_POLICY = {
@@ -341,35 +515,6 @@ export async function ensureEmployeeHrmsData(employee) {
       note: `Opening cycle entitlement (${LEAVE_POLICY_RULES[lt]?.cycle || 'Calendar Year'})`
     }));
     tasks.push(prisma.leaveLedger.createMany({ data: ledgerRows }));
-  }
-
-  if (leaveCount === 0) {
-    tasks.push(
-      prisma.leaveRequest.createMany({
-        data: [
-          {
-            employeeId,
-            leaveType: 'WFH',
-            startDate: new Date('2026-11-20'),
-            endDate: new Date('2026-11-20'),
-            days: 1,
-            reason: 'Focus sprint deliverable & home internet maintenance',
-            status: 'Approved',
-            approverName: employee.managerName || 'VP of Operations'
-          },
-          {
-            employeeId,
-            leaveType: 'Annual',
-            startDate: new Date('2026-12-28'),
-            endDate: new Date('2026-12-30'),
-            days: 3,
-            reason: 'Year-end family vacation',
-            status: 'Pending',
-            approverName: employee.managerName || 'VP of Operations'
-          }
-        ]
-      })
-    );
   }
 
   if (attendanceCount === 0) {

@@ -5,6 +5,10 @@ import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto, deleteEmployeePhoto } from '../lib/s3.js';
 import { sendWelcomeEmail, sendOtpEmail } from '../lib/email.js';
 import {
+  calculateJoiningLeaveCredits,
+  createJoiningLeaveLedgerAndNotifications
+} from '../lib/hrmsSeed.js';
+import {
   generateSixDigitOtp,
   createOtpChallenge
 } from '../lib/otpStore.js';
@@ -178,6 +182,9 @@ router.post('/', upload.single('photo'), async (req, res) => {
       designation,
       department,
       dateOfJoining,
+      location,
+      clientName,
+      leaveCreditMode,
       onboardingMode,
       emailVerificationToken
     } = req.body;
@@ -246,6 +253,9 @@ router.post('/', upload.single('photo'), async (req, res) => {
 
     const finalDesignation = String(designation || '').trim() || 'Pending Assignment';
     const finalDepartment = String(department || '').trim() || 'Unassigned';
+    const finalLocation = String(location || '').trim() || 'Hyderabad HQ';
+    const finalClientName = String(clientName || '').trim() || 'Internal';
+    const joiningCredits = calculateJoiningLeaveCredits(dateOfJoining, leaveCreditMode || 'prorata');
 
     const employee = await prisma.employee.create({
       data: {
@@ -255,12 +265,25 @@ router.post('/', upload.single('photo'), async (req, res) => {
         passwordHash: password ? hashPassword(password) : null,
         designation: finalDesignation,
         department: finalDepartment,
+        location: finalLocation,
+        clientName: finalClientName,
         status: isOnboarding ? 'Registered' : 'Active',
         dateOfJoining: new Date(dateOfJoining),
         photoUrl: uploadResult.photoUrl,
-        photoKey: uploadResult.photoKey
+        photoKey: uploadResult.photoKey,
+        annualLeaveBalance: joiningCredits.annualLeaveBalance,
+        plannedLeaveBalance: joiningCredits.plannedLeaveBalance,
+        casualLeaveBalance: joiningCredits.casualLeaveBalance,
+        sickLeaveBalance: joiningCredits.sickLeaveBalance,
+        bereavementLeaveBalance: joiningCredits.bereavementLeaveBalance,
+        maternalLeaveBalance: joiningCredits.maternalLeaveBalance,
+        paternalLeaveBalance: joiningCredits.paternalLeaveBalance,
+        compOffBalance: joiningCredits.compOffBalance,
+        wfhBalance: joiningCredits.wfhBalance
       }
     });
+
+    await createJoiningLeaveLedgerAndNotifications(employee);
 
     const warnings = [];
     if (uploadResult.warning) warnings.push(uploadResult.warning);
@@ -316,7 +339,7 @@ router.put('/:id', upload.single('photo'), async (req, res) => {
       return res.status(404).json({ success: false, message: 'Employee not found' });
     }
 
-    const { name, email, userId, password, designation, department, dateOfJoining } = req.body;
+    const { name, email, userId, password, designation, department, dateOfJoining, location, clientName } = req.body;
     const normalizedEmail = email ? String(email).trim().toLowerCase() : existing.email;
 
     if (normalizedEmail !== existing.email) {
@@ -373,6 +396,8 @@ router.put('/:id', upload.single('photo'), async (req, res) => {
         passwordHash: password && String(password).length >= 6 ? hashPassword(password) : existing.passwordHash,
         designation: designation ? String(designation).trim() : existing.designation,
         department: department ? String(department).trim() : existing.department,
+        location: location ? String(location).trim() : existing.location,
+        clientName: clientName ? String(clientName).trim() : existing.clientName,
         dateOfJoining: dateOfJoining ? new Date(dateOfJoining) : existing.dateOfJoining,
         photoUrl,
         photoKey

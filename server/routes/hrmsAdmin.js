@@ -4,14 +4,21 @@ import { verifyAdminToken, sanitizeEmployee, EMPLOYEE_SUMMARY_SELECT } from '../
 import { formatDbErrorMessage } from '../lib/dbError.js';
 import {
   HOLIDAY_CALENDAR,
+  LOCATION_OPTIONS,
+  CLIENT_OPTIONS,
   SHIFT_SCHEDULES,
   OFFICE_COORDS,
   LEAVE_TOTAL_QUOTAS,
   LEAVE_POLICY_RULES,
   getLeaveBalanceField,
+  normalizeLeaveTypeKey,
+  getDbHolidays,
+  formatHolidayDto,
+  createNotification,
   ensureAllEmployeesHrmsData
 } from '../lib/hrmsSeed.js';
-import { appendLedgerEntry, toUtcYmd } from '../lib/leaveEngine.js';
+import { appendLedgerEntry, buildEmployeeBalanceSummary, toUtcYmd } from '../lib/leaveEngine.js';
+import { sendLeaveNotificationEmail } from '../lib/email.js';
 
 const router = express.Router();
 
@@ -78,7 +85,9 @@ router.get('/overview', async (req, res) => {
       dependentsRaw,
       compOffRaw,
       wfhRaw,
-      ledgerRaw
+      ledgerRaw,
+      holidays,
+      notifications
     ] = await Promise.all([
       prisma.leaveRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.attendanceLog.findMany({ where, orderBy: { createdAt: 'desc' } }),
@@ -91,7 +100,9 @@ router.get('/overview', async (req, res) => {
       prisma.dependent.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.compOffRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
       prisma.wfhRequest.findMany({ where, orderBy: { createdAt: 'desc' } }),
-      prisma.leaveLedger.findMany({ where, orderBy: { createdAt: 'desc' }, take: 100 })
+      prisma.leaveLedger.findMany({ where, orderBy: { createdAt: 'desc' } }),
+      getDbHolidays(),
+      prisma.notification.findMany({ where: { audience: 'ADMIN' }, orderBy: { createdAt: 'desc' }, take: 40 })
     ]);
 
     const safeEmployees = allEmployees.map(sanitizeEmployee);
@@ -108,7 +119,35 @@ router.get('/overview', async (req, res) => {
     const dependents = enrichWithEmployee(dependentsRaw, empMap);
     const compOffRequests = enrichWithEmployee(compOffRaw, empMap);
     const wfhRequests = enrichWithEmployee(wfhRaw, empMap);
-    const leaveLedger = enrichWithEmployee(ledgerRaw, empMap);
+    const leaveLedger = enrichWithEmployee(ledgerRaw.slice(0, 150), empMap);
+
+    // Build per-employee Leave Matrix (Total Credited / Used / Pending Locked / Available)
+    const employeeLeaveMatrix = await Promise.all(
+      safeEmployees.map(async (emp) => {
+        const empLedger = ledgerRaw.filter((r) => r.employeeId === emp.id);
+        const empLeaves = leavesRaw.filter((l) => l.employeeId === emp.id);
+        const summaryRows = await buildEmployeeBalanceSummary(emp, empLedger, empLeaves);
+        const paidRows = summaryRows.filter((r) => r.isPaid && ['Annual', 'Planned', 'Sick', 'Casual', 'Comp-Off', 'WFH'].includes(r.leaveType));
+        const totalCredited = +paidRows.reduce((s, r) => s + (r.totalEntitlement || 0), 0).toFixed(2);
+        const totalUsed = +paidRows.reduce((s, r) => s + (r.used || 0), 0).toFixed(2);
+        const totalLocked = +paidRows.reduce((s, r) => s + (r.pendingLocked || 0), 0).toFixed(2);
+        const totalAvailable = +paidRows.reduce((s, r) => s + (r.available || 0), 0).toFixed(2);
+        return {
+          employeeId: emp.id,
+          name: emp.name,
+          userId: emp.userId,
+          department: emp.department,
+          location: emp.location || 'Hyderabad HQ',
+          clientName: emp.clientName || 'Internal',
+          photoUrl: emp.photoUrl,
+          totalCredited,
+          totalUsed,
+          totalLocked,
+          totalAvailable,
+          breakdown: summaryRows
+        };
+      })
+    );
 
     const recognitions = engagement.filter((e) => e.kind === 'Recognition');
     const surveys = engagement.filter((e) => e.kind === 'Survey');
@@ -127,7 +166,12 @@ router.get('/overview', async (req, res) => {
       success: true,
       data: {
         employees: safeEmployees,
-        holidays: HOLIDAY_CALENDAR,
+        holidays,
+        locationOptions: LOCATION_OPTIONS,
+        clientOptions: CLIENT_OPTIONS,
+        notifications,
+        unreadNotificationCount: notifications.filter((n) => !n.isRead).length,
+        employeeLeaveMatrix,
         leaveQuotas: LEAVE_TOTAL_QUOTAS,
         leavePolicyRules: LEAVE_POLICY_RULES,
         shifts: SHIFT_SCHEDULES,
@@ -243,7 +287,7 @@ async function processAdminLeaveTransition(existing, status, adminEmail, comment
     comment: comment || step.comment || (status === 'Approved' ? 'Approved' : status)
   }));
 
-  return prisma.leaveRequest.update({
+  const updatedLeave = await prisma.leaveRequest.update({
     where: { id: existing.id },
     data: {
       status,
@@ -253,6 +297,51 @@ async function processAdminLeaveTransition(existing, status, adminEmail, comment
       approvalSteps: updatedSteps
     }
   });
+
+  // Notify Employee in-app + non-blocking email of the Admin decision
+  const empRecord = await prisma.employee.findUnique({ where: { id: existing.employeeId } });
+  if (empRecord) {
+    const startYmd = toUtcYmd(existing.startDate);
+    const endYmd = toUtcYmd(existing.endDate);
+    const ruleName = LEAVE_POLICY_RULES[existing.leaveType]?.name || existing.leaveType;
+    const isPositive = status === 'Approved' || status === 'Cancelled';
+    const actionVerb =
+      status === 'Approved'
+        ? 'Approved'
+        : status === 'Rejected'
+        ? 'Denied'
+        : status === 'SentBack'
+        ? 'Sent Back for Revision'
+        : 'Cancellation Approved';
+
+    await createNotification({
+      audience: 'EMPLOYEE',
+      employeeId: empRecord.id,
+      category: 'LEAVE',
+      refRequestId: existing.id,
+      title: `Leave ${actionVerb}: ${ruleName} (${existing.days}d)`,
+      message: `${ruleName} (${startYmd} → ${endYmd}) was ${actionVerb.toLowerCase()} by Admin.${comment ? ` Note: ${comment}` : ''} Your leave totals & balance have been updated.`
+    });
+
+    sendLeaveNotificationEmail({
+      to: empRecord.email,
+      subject: `[TeamPulse] Your ${ruleName} (${existing.days}d) was ${actionVerb}`,
+      headline: `Leave Request ${actionVerb}`,
+      badgeText: `Status: ${status}`,
+      badgeColor: status === 'Rejected' ? '#dc2626' : isPositive ? '#059669' : '#d97706',
+      recipientName: empRecord.name,
+      summaryText: `Your leave application has been <strong>${actionVerb.toLowerCase()}</strong> by Administrator. Your account totals (Used &amp; Available Balance) have been updated accordingly.`,
+      details: [
+        { label: 'Leave Type', value: ruleName },
+        { label: 'Period', value: `${startYmd} to ${endYmd}` },
+        { label: 'Days', value: `${existing.days} day(s)` },
+        { label: 'Decision', value: actionVerb },
+        ...(comment ? [{ label: 'Admin Note', value: comment }] : [])
+      ]
+    }).catch(() => {});
+  }
+
+  return updatedLeave;
 }
 
 // PATCH /api/hrms/admin/leaves/:id — State-machine decisions:
@@ -346,6 +435,15 @@ router.patch('/compoff/:id', async (req, res) => {
       }
     }
 
+    await createNotification({
+      audience: 'EMPLOYEE',
+      employeeId: existing.employeeId,
+      category: 'LEAVE',
+      refRequestId: existing.id,
+      title: `Comp-Off Request ${status}`,
+      message: `Your Comp-Off earn request (+${existing.creditDays}d for ${toUtcYmd(existing.workedDate)}) was ${status.toLowerCase()}.`
+    });
+
     res.json({ success: true, data: updated });
   } catch (err) {
     console.error('[PATCH /api/hrms/admin/compoff/:id]', err);
@@ -404,6 +502,15 @@ router.patch('/wfh/:id', async (req, res) => {
         });
       }
     }
+
+    await createNotification({
+      audience: 'EMPLOYEE',
+      employeeId: existing.employeeId,
+      category: 'LEAVE',
+      refRequestId: existing.id,
+      title: `WFH Request ${status}`,
+      message: `Your Work From Home request (${existing.days}d from ${toUtcYmd(existing.startDate)}) was ${status.toLowerCase()}.`
+    });
 
     res.json({ success: true, data: updated });
   } catch (err) {
@@ -481,6 +588,205 @@ router.post('/leaves/accrual', async (req, res) => {
   } catch (err) {
     console.error('[POST /api/hrms/admin/leaves/accrual]', err);
     res.status(500).json({ success: false, message: 'Failed to run leave accrual job.' });
+  }
+});
+
+// POST /api/hrms/admin/leaves/adjust — Admin manual balance credit/debit adjustment
+router.post('/leaves/adjust', async (req, res) => {
+  try {
+    const { employeeId, leaveType: rawLeaveType, days, note } = req.body || {};
+    const leaveType = normalizeLeaveTypeKey(rawLeaveType);
+    const delta = Number(days || 0);
+    const field = getLeaveBalanceField(leaveType);
+
+    if (!employeeId || !field || !delta || Number.isNaN(delta) || !String(note || '').trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Employee, valid leave type, non-zero days, and audit reason are required.'
+      });
+    }
+
+    const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
+    if (!emp) {
+      return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+
+    const currentVal = emp[field] ?? LEAVE_TOTAL_QUOTAS[leaveType] ?? 0;
+    const nextVal = Math.max(0, +(currentVal + delta).toFixed(2));
+    await prisma.employee.update({
+      where: { id: emp.id },
+      data: { [field]: nextVal }
+    });
+
+    const ruleName = LEAVE_POLICY_RULES[leaveType]?.name || leaveType;
+    await appendLedgerEntry({
+      employeeId: emp.id,
+      leaveType,
+      txnType: 'ADJ',
+      days: delta,
+      note: `Admin (${req.admin.email}): ${String(note).trim()}`
+    });
+
+    await createNotification({
+      audience: 'EMPLOYEE',
+      employeeId: emp.id,
+      category: 'BALANCE',
+      title: `Leave Balance Adjusted (${delta >= 0 ? '+' : ''}${delta}d)`,
+      message: `Admin adjusted your ${ruleName} by ${delta >= 0 ? '+' : ''}${delta}d (${String(note).trim()}). New available: ${nextVal}d.`
+    });
+
+    res.json({
+      success: true,
+      newBalance: nextVal,
+      message: `Adjusted ${emp.name}'s ${ruleName} by ${delta >= 0 ? '+' : ''}${delta}d (now ${nextVal}d).`
+    });
+  } catch (err) {
+    console.error('[POST /api/hrms/admin/leaves/adjust]', err);
+    res.status(500).json({ success: false, message: 'Failed to adjust leave balance.' });
+  }
+});
+
+// --- LOCATION & CLIENT HOLIDAY CALENDAR MANAGEMENT ---
+router.get('/holidays', async (_req, res) => {
+  try {
+    const holidays = await getDbHolidays();
+    res.json({ success: true, data: holidays });
+  } catch (err) {
+    console.error('[GET /api/hrms/admin/holidays]', err);
+    res.status(500).json({ success: false, message: 'Failed to load holidays.' });
+  }
+});
+
+router.post('/holidays', async (req, res) => {
+  try {
+    const {
+      date,
+      name,
+      scope = 'LOCATION',
+      target = 'All Offices',
+      kind = 'MANDATORY',
+      type,
+      adopted = true
+    } = req.body || {};
+    const ymd = String(date || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || !String(name || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Valid YYYY-MM-DD date and holiday name are required.' });
+    }
+    const cleanScope = ['GLOBAL', 'LOCATION', 'CLIENT'].includes(String(scope).toUpperCase())
+      ? String(scope).toUpperCase()
+      : 'GLOBAL';
+    const cleanTarget = cleanScope === 'GLOBAL' ? 'All Offices' : String(target || 'All Offices').trim();
+    const cleanKind = ['MANDATORY', 'OPTIONAL'].includes(String(kind).toUpperCase()) ? String(kind).toUpperCase() : 'MANDATORY';
+
+    const created = await prisma.holiday.create({
+      data: {
+        date: ymd,
+        name: String(name).trim(),
+        scope: cleanScope,
+        target: cleanTarget,
+        kind: cleanKind,
+        type:
+          type ||
+          (cleanKind === 'OPTIONAL'
+            ? 'Optional / Cultural'
+            : cleanScope === 'CLIENT'
+            ? 'Client Holiday'
+            : cleanScope === 'LOCATION'
+            ? 'Regional Holiday'
+            : 'Public Holiday'),
+        adopted: Boolean(adopted),
+        recurring: true
+      }
+    });
+
+    res.status(201).json({ success: true, data: formatHolidayDto(created), message: `Added ${created.name} (${cleanScope}: ${cleanTarget}).` });
+  } catch (err) {
+    console.error('[POST /api/hrms/admin/holidays]', err);
+    res.status(500).json({ success: false, message: 'Failed to add holiday.' });
+  }
+});
+
+router.patch('/holidays/:id', async (req, res) => {
+  try {
+    const existing = await prisma.holiday.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Holiday not found.' });
+    }
+    const { adopted, name, date, scope, target, kind } = req.body || {};
+    const updated = await prisma.holiday.update({
+      where: { id: existing.id },
+      data: {
+        ...(adopted !== undefined ? { adopted: Boolean(adopted) } : {}),
+        ...(name !== undefined && String(name).trim() ? { name: String(name).trim() } : {}),
+        ...(date !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(String(date).trim()) ? { date: String(date).trim() } : {}),
+        ...(scope !== undefined ? { scope: String(scope).toUpperCase() } : {}),
+        ...(target !== undefined ? { target: String(target).trim() } : {}),
+        ...(kind !== undefined ? { kind: String(kind).toUpperCase() } : {})
+      }
+    });
+    res.json({ success: true, data: formatHolidayDto(updated) });
+  } catch (err) {
+    console.error('[PATCH /api/hrms/admin/holidays/:id]', err);
+    res.status(500).json({ success: false, message: 'Failed to update holiday.' });
+  }
+});
+
+router.delete('/holidays/:id', async (req, res) => {
+  try {
+    const existing = await prisma.holiday.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Holiday not found.' });
+    }
+    await prisma.holiday.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: `Deleted holiday ${existing.name}.` });
+  } catch (err) {
+    console.error('[DELETE /api/hrms/admin/holidays/:id]', err);
+    res.status(500).json({ success: false, message: 'Failed to delete holiday.' });
+  }
+});
+
+// --- ADMIN NOTIFICATIONS ---
+router.get('/notifications', async (_req, res) => {
+  try {
+    const items = await prisma.notification.findMany({
+      where: { audience: 'ADMIN' },
+      orderBy: { createdAt: 'desc' },
+      take: 40
+    });
+    res.json({ success: true, data: items, unreadCount: items.filter((n) => !n.isRead).length });
+  } catch (err) {
+    console.error('[GET /api/hrms/admin/notifications]', err);
+    res.status(500).json({ success: false, message: 'Failed to load admin notifications.' });
+  }
+});
+
+router.patch('/notifications/:id/read', async (req, res) => {
+  try {
+    const existing = await prisma.notification.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.audience !== 'ADMIN') {
+      return res.status(404).json({ success: false, message: 'Notification not found.' });
+    }
+    const updated = await prisma.notification.update({
+      where: { id: existing.id },
+      data: { isRead: true }
+    });
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    console.error('[PATCH /api/hrms/admin/notifications/:id/read]', err);
+    res.status(500).json({ success: false, message: 'Failed to mark notification read.' });
+  }
+});
+
+router.post('/notifications/read-all', async (_req, res) => {
+  try {
+    await prisma.notification.updateMany({
+      where: { audience: 'ADMIN', isRead: false },
+      data: { isRead: true }
+    });
+    res.json({ success: true, message: 'All admin notifications marked as read.' });
+  } catch (err) {
+    console.error('[POST /api/hrms/admin/notifications/read-all]', err);
+    res.status(500).json({ success: false, message: 'Failed to mark admin notifications read.' });
   }
 });
 
@@ -614,10 +920,10 @@ router.patch('/tickets/:id', async (req, res) => {
   }
 });
 
-// PATCH /api/hrms/admin/employees/:id/assignment — Assign Department, Role & Reporting Manager
+// PATCH /api/hrms/admin/employees/:id/assignment — Assign Department, Role, Manager, Location & Client
 router.patch('/employees/:id/assignment', async (req, res) => {
   try {
-    const { department, designation, managerName } = req.body || {};
+    const { department, designation, managerName, location, clientName } = req.body || {};
     const cleanDept = String(department || '').trim();
     const cleanRole = String(designation || '').trim();
 
@@ -640,6 +946,12 @@ router.patch('/employees/:id/assignment', async (req, res) => {
         designation: cleanRole,
         ...(managerName !== undefined && String(managerName).trim()
           ? { managerName: String(managerName).trim() }
+          : {}),
+        ...(location !== undefined && String(location).trim()
+          ? { location: String(location).trim() }
+          : {}),
+        ...(clientName !== undefined && String(clientName).trim()
+          ? { clientName: String(clientName).trim() }
           : {})
       }
     });

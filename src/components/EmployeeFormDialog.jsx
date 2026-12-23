@@ -6,7 +6,13 @@ import { Calendar } from 'primereact/calendar';
 import { FileUpload } from 'primereact/fileupload';
 import { Avatar } from 'primereact/avatar';
 import { Button } from 'primereact/button';
-import { DEPARTMENT_DROPDOWN_OPTIONS, ROLE_PRESET_OPTIONS, getInitials } from '../constants/departments.js';
+import {
+  DEPARTMENT_DROPDOWN_OPTIONS,
+  ROLE_PRESET_OPTIONS,
+  LOCATION_OPTIONS,
+  CLIENT_OPTIONS,
+  getInitials
+} from '../constants/departments.js';
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 
@@ -22,6 +28,9 @@ export default function EmployeeFormDialog({
   const [email, setEmail] = useState('');
   const [designation, setDesignation] = useState('');
   const [department, setDepartment] = useState('Engineering');
+  const [location, setLocation] = useState('Hyderabad HQ');
+  const [clientName, setClientName] = useState('Internal');
+  const [leaveCreditMode, setLeaveCreditMode] = useState('prorata');
   const [dateOfJoining, setDateOfJoining] = useState(new Date());
   const [photoFile, setPhotoFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -35,6 +44,8 @@ export default function EmployeeFormDialog({
       setEmail(employee.email || '');
       setDesignation(employee.designation || '');
       setDepartment(employee.department || 'Engineering');
+      setLocation(employee.location || 'Hyderabad HQ');
+      setClientName(employee.clientName || 'Internal');
       setDateOfJoining(employee.dateOfJoining ? new Date(employee.dateOfJoining) : new Date());
       setPreviewUrl(employee.photoUrl || '');
     } else {
@@ -42,6 +53,9 @@ export default function EmployeeFormDialog({
       setEmail('');
       setDesignation('');
       setDepartment('Engineering');
+      setLocation('Hyderabad HQ');
+      setClientName('Internal');
+      setLeaveCreditMode('prorata');
       setDateOfJoining(new Date());
       setPreviewUrl('');
     }
@@ -100,6 +114,9 @@ export default function EmployeeFormDialog({
       email,
       designation,
       department,
+      location: location || 'Hyderabad HQ',
+      clientName: clientName || 'Internal',
+      leaveCreditMode,
       dateOfJoining,
       photoFile
     });
@@ -255,7 +272,55 @@ export default function EmployeeFormDialog({
             />
           </div>
 
-          <div className="col-12 flex flex-column gap-2">
+          <div className="col-12 md:col-6 flex flex-column gap-2">
+            <label htmlFor="emp-loc" className="font-semibold text-sm text-800">
+              Office Location
+            </label>
+            <Dropdown
+              inputId="emp-loc"
+              value={location}
+              options={LOCATION_OPTIONS.map((l) => ({ label: l, value: l }))}
+              editable
+              onChange={(e) => setLocation(e.value || 'Hyderabad HQ')}
+              placeholder="Select office location"
+              className="w-full"
+            />
+          </div>
+
+          <div className="col-12 md:col-6 flex flex-column gap-2">
+            <label htmlFor="emp-client" className="font-semibold text-sm text-800">
+              Client Holiday Calendar
+            </label>
+            <Dropdown
+              inputId="emp-client"
+              value={clientName}
+              options={CLIENT_OPTIONS.map((c) => ({ label: c, value: c }))}
+              editable
+              onChange={(e) => setClientName(e.value || 'Internal')}
+              placeholder="Select client calendar"
+              className="w-full"
+            />
+          </div>
+
+          {!employee && (
+            <div className="col-12 md:col-6 flex flex-column gap-2">
+              <label htmlFor="emp-leave-credit" className="font-semibold text-sm text-800">
+                Joining Leave Credit Policy
+              </label>
+              <Dropdown
+                inputId="emp-leave-credit"
+                value={leaveCreditMode}
+                options={[
+                  { label: 'Pro-Rata by Joining Month (Standard)', value: 'prorata' },
+                  { label: 'Full Annual Quota Upfront', value: 'full' }
+                ]}
+                onChange={(e) => setLeaveCreditMode(e.value)}
+                className="w-full"
+              />
+            </div>
+          )}
+
+          <div className={`${employee ? 'col-12' : 'col-12 md:col-6'} flex flex-column gap-2`}>
             <label htmlFor="emp-doj" className="font-semibold text-sm text-800">
               Date of Joining <span className="text-red-500">*</span>
             </label>

@@ -23,6 +23,7 @@ model Employee {
   photoUrl            String?
   photoKey            String?   // Stores S3 object key or local:filename
   location            String?   @default("Hyderabad HQ")
+  clientName          String?   @default("Internal")
   phone               String?
   managerName         String?   @default("VP of Operations")
   shiftName           String?   @default("General Shift (09:30 AM - 06:30 PM)")
@@ -277,4 +278,34 @@ model WfhRequest {
   updatedAt       DateTime @updatedAt
 
   @@index([employeeId])
+}
+
+model Holiday {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  date      String   // YYYY-MM-DD
+  name      String
+  type      String   @default("Company Holiday")
+  kind      String   @default("MANDATORY") // MANDATORY | OPTIONAL
+  scope     String   @default("GLOBAL")    // GLOBAL | LOCATION | CLIENT
+  target    String   @default("All Offices")
+  adopted   Boolean  @default(true)
+  recurring Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+}
+
+model Notification {
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  audience     String   // ADMIN | EMPLOYEE
+  employeeId   String?
+  title        String
+  message      String
+  category     String   @default("LEAVE") // LEAVE | ONBOARDING | HOLIDAY | BALANCE
+  refRequestId String?
+  isRead       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([audience, employeeId, isRead])
 }

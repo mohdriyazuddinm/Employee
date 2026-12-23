@@ -167,6 +167,9 @@ function buildEmployeeFormData({
   password,
   designation,
   department,
+  location,
+  clientName,
+  leaveCreditMode,
   dateOfJoining,
   photoFile,
   onboardingMode,
@@ -183,6 +186,15 @@ function buildEmployeeFormData({
   }
   formData.append('designation', String(designation || '').trim());
   formData.append('department', String(department || '').trim());
+  if (location) {
+    formData.append('location', String(location).trim());
+  }
+  if (clientName) {
+    formData.append('clientName', String(clientName).trim());
+  }
+  if (leaveCreditMode) {
+    formData.append('leaveCreditMode', String(leaveCreditMode).trim());
+  }
   formData.append(
     'dateOfJoining',
     dateOfJoining instanceof Date ? dateOfJoining.toISOString() : new Date(dateOfJoining).toISOString()
@@ -451,6 +463,14 @@ export function deleteDependent(id) {
   return hrmsFetch(`/dependents/${id}`, { method: 'DELETE' });
 }
 
+export function markEmployeeNotificationRead(id) {
+  return hrmsFetch(`/notifications/${id}/read`, { method: 'PATCH' });
+}
+
+export function markAllEmployeeNotificationsRead() {
+  return hrmsFetch('/notifications/read-all', { method: 'POST' });
+}
+
 // =========================================================================
 // ADMIN COMMAND CENTER HRMS APIs (ALL-EMPLOYEE DATA & APPROVALS)
 // =========================================================================
@@ -558,4 +578,40 @@ export function adminAssignDepartmentRole(id, payload) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
+}
+
+export function adminAdjustLeaveBalance(payload) {
+  return adminHrmsFetch('/leaves/adjust', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function adminCreateHoliday(payload) {
+  return adminHrmsFetch('/holidays', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function adminUpdateHoliday(id, payload) {
+  return adminHrmsFetch(`/holidays/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function adminDeleteHoliday(id) {
+  return adminHrmsFetch(`/holidays/${id}`, { method: 'DELETE' });
+}
+
+export function markAdminNotificationRead(id) {
+  return adminHrmsFetch(`/notifications/${id}/read`, { method: 'PATCH' });
+}
+
+export function markAllAdminNotificationsRead() {
+  return adminHrmsFetch('/notifications/read-all', { method: 'POST' });
 }

@@ -32,6 +32,22 @@ export const ROLE_PRESET_OPTIONS = [
   'Marketing Strategist'
 ];
 
+export const LOCATION_OPTIONS = [
+  'Hyderabad HQ',
+  'Bengaluru',
+  'Mumbai',
+  'Remote',
+  'All Offices'
+];
+
+export const CLIENT_OPTIONS = [
+  'Internal',
+  'US FinTech Client',
+  'UK Retail Client',
+  'EU Healthcare Client',
+  'APAC Banking Client'
+];
+
 const SEVERITY_MAP = {
   Engineering: 'info',
   HR: 'warning',

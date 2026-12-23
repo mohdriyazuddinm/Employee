@@ -33,7 +33,7 @@ import {
 import { formatJoiningDate } from '../../constants/departments.js';
 
 const LEAVE_TYPES = [
-  { label: 'Annual / Earned Leave (EL)', value: 'Annual' },
+  { label: 'Privilege / Earned Leave (PL / EL)', value: 'Annual' },
   { label: 'Planned Leave (PL)', value: 'Planned' },
   { label: 'Sick Leave (SL)', value: 'Sick' },
   { label: 'Casual Leave (CL)', value: 'Casual' },
@@ -142,6 +142,7 @@ export default function LeaveModule({
   employee,
   leaves = [],
   holidays = [],
+  applicableHolidayIds = [],
   selectedOptionalHolidayIds = [],
   optionalHolidayQuota = 2,
   blackoutPeriods = [],
@@ -203,14 +204,31 @@ export default function LeaveModule({
   const [teamLoading, setTeamLoading] = useState(false);
 
   const selectedOptionalSet = useMemo(() => new Set(selectedOptionalHolidayIds || []), [selectedOptionalHolidayIds]);
+  const applicableHolidaySet = useMemo(() => new Set(applicableHolidayIds || []), [applicableHolidayIds]);
 
   const holidayDates = useMemo(
     () =>
       holidays
-        .filter((h) => h.kind !== 'OPTIONAL' || selectedOptionalSet.has(h.id))
+        .filter((h) =>
+          applicableHolidaySet.size > 0
+            ? applicableHolidaySet.has(h.id)
+            : h.kind !== 'OPTIONAL' || selectedOptionalSet.has(h.id)
+        )
         .map((h) => new Date(`${h.date}T00:00:00`)),
-    [holidays, selectedOptionalSet]
+    [holidays, selectedOptionalSet, applicableHolidaySet]
   );
+
+  const overallTotals = useMemo(() => {
+    const core = leaveBalances.filter((b) =>
+      ['Annual', 'Planned', 'Sick', 'Casual', 'Comp-Off', 'WFH'].includes(b.leaveType)
+    );
+    return {
+      totalCredited: +core.reduce((s, b) => s + Number(b.totalEntitlement || 0), 0).toFixed(2),
+      used: +core.reduce((s, b) => s + Number(b.used || 0), 0).toFixed(2),
+      pendingLocked: +core.reduce((s, b) => s + Number(b.pendingLocked || 0), 0).toFixed(2),
+      available: +core.reduce((s, b) => s + Number(b.available || 0), 0).toFixed(2)
+    };
+  }, [leaveBalances]);
 
   const startYmd = toLocalYmd(startDate);
   const endYmd = toLocalYmd(endDate);
@@ -290,8 +308,14 @@ export default function LeaveModule({
 
   const filteredHolidays = useMemo(() => {
     if (holidayLocFilter === 'ALL') return holidays;
-    return holidays.filter((h) => h.location === holidayLocFilter);
-  }, [holidays, holidayLocFilter]);
+    if (holidayLocFilter === 'APPLICABLE') {
+      return holidays.filter((h) => applicableHolidaySet.has(h.id));
+    }
+    if (['GLOBAL', 'LOCATION', 'CLIENT'].includes(holidayLocFilter)) {
+      return holidays.filter((h) => (h.scope || 'GLOBAL') === holidayLocFilter);
+    }
+    return holidays.filter((h) => h.target === holidayLocFilter || h.location === holidayLocFilter);
+  }, [holidays, holidayLocFilter, applicableHolidaySet]);
 
   const resetForm = () => {
     setEditingDraft(null);
@@ -486,7 +510,7 @@ export default function LeaveModule({
           <div>
             <h2 className="m-0 text-xl md:text-2xl font-black text-900">Leave, Comp-Off, WFH &amp; Holidays</h2>
             <p className="m-0 text-xs text-600 mt-1">
-              Derived ledger balances, live preview validation, multi-day start/end sessions, optional holidays &amp; approval workflow
+              Location: <strong>{employee?.location || 'Hyderabad HQ'}</strong> &bull; Client Calendar: <strong>{employee?.clientName || 'Internal'}</strong> &bull; Live ledger accounting &amp; approvals
             </p>
           </div>
         </div>
@@ -494,6 +518,38 @@ export default function LeaveModule({
           <Button label="Request Comp-Off" icon="pi pi-clock" outlined size="small" className="theme-btn-outlined" onClick={() => setCompOffDialog(true)} />
           <Button label="Request WFH" icon="pi pi-home" outlined size="small" className="theme-btn-outlined" onClick={() => setWfhDialog(true)} />
           <Button label="Apply Leave" icon="pi pi-plus" className="btn-primary-emerald p-button-sm" onClick={openNewDialog} />
+        </div>
+      </div>
+
+      {/* Overall Leave Totals Summary (Total Credited / Used / Pending Locked / Available) */}
+      <div className="grid">
+        <div className="col-6 lg:col-3">
+          <div className="hrms-kpi-card h-full">
+            <span className="text-xs font-bold text-600 uppercase">Total Leave Credited</span>
+            <div className="text-2xl font-black text-900 mt-1">{overallTotals.totalCredited} d</div>
+            <span className="text-xs text-500">Privilege, Planned, Sick, Casual, Comp-Off, WFH</span>
+          </div>
+        </div>
+        <div className="col-6 lg:col-3">
+          <div className="hrms-kpi-card h-full">
+            <span className="text-xs font-bold text-600 uppercase">Approved &amp; Used</span>
+            <div className="text-2xl font-black text-indigo-600 mt-1">{overallTotals.used} d</div>
+            <span className="text-xs text-500">Deducted after Admin approval</span>
+          </div>
+        </div>
+        <div className="col-6 lg:col-3">
+          <div className="hrms-kpi-card h-full">
+            <span className="text-xs font-bold text-600 uppercase">Pending Locked</span>
+            <div className="text-2xl font-black text-amber-600 mt-1">{overallTotals.pendingLocked} d</div>
+            <span className="text-xs text-500">Held awaiting Admin decision</span>
+          </div>
+        </div>
+        <div className="col-6 lg:col-3">
+          <div className="hrms-kpi-card h-full">
+            <span className="text-xs font-bold text-600 uppercase">Available Balance</span>
+            <div className="text-2xl font-black text-emerald-600 mt-1">{overallTotals.available} d</div>
+            <span className="text-xs text-500">Ready to apply now</span>
+          </div>
         </div>
       </div>
 
@@ -507,7 +563,7 @@ export default function LeaveModule({
                 <div className="flex align-items-start justify-content-between gap-2">
                   <div>
                     <div className="flex align-items-center gap-2">
-                      <span className="text-xs font-bold text-600 uppercase">{b.leaveType}</span>
+                      <span className="text-xs font-bold text-600 uppercase">{b.leaveType === 'Annual' ? 'Privilege (PL/EL)' : b.leaveType}</span>
                       <Tag value={b.code} className="text-xs py-0 px-1 theme-soft-pill" />
                     </div>
                     <div className="flex align-items-baseline gap-2 mt-2">
@@ -772,13 +828,14 @@ export default function LeaveModule({
               <Dropdown
                 value={holidayLocFilter}
                 options={[
-                  { label: 'All Locations', value: 'ALL' },
-                  { label: 'All Offices', value: 'All Offices' },
-                  { label: 'Hyderabad HQ', value: 'Hyderabad HQ' },
-                  { label: 'Bengaluru', value: 'Bengaluru' }
+                  { label: 'All Adopted Holidays', value: 'ALL' },
+                  { label: 'Applicable to Me', value: 'APPLICABLE' },
+                  { label: 'Company-Wide (Global)', value: 'GLOBAL' },
+                  { label: 'Location-Based', value: 'LOCATION' },
+                  { label: 'Client-Based', value: 'CLIENT' }
                 ]}
                 onChange={(e) => setHolidayLocFilter(e.value)}
-                className="w-13rem"
+                className="w-15rem"
               />
             </div>
             <DataTable value={filteredHolidays} stripedRows responsiveLayout="scroll">
@@ -786,13 +843,22 @@ export default function LeaveModule({
               <Column field="day" header="Day" />
               <Column field="name" header="Holiday" body={(r) => <span className="font-bold text-900">{r.name}</span>} />
               <Column
+                field="scope"
+                header="Scope & Target"
+                body={(r) => (
+                  <div className="flex align-items-center gap-2">
+                    <Tag value={r.scope || 'GLOBAL'} severity={r.scope === 'CLIENT' ? 'info' : r.scope === 'LOCATION' ? 'warning' : 'secondary'} />
+                    <span className="text-xs font-semibold text-700">{r.target || r.location}</span>
+                  </div>
+                )}
+              />
+              <Column
                 field="kind"
                 header="Mandatory / Optional"
                 body={(r) => <Tag value={r.kind || 'MANDATORY'} severity={r.kind === 'OPTIONAL' ? 'warning' : 'success'} />}
               />
-              <Column field="location" header="Location Scope" />
               <Column
-                header="Optional Choice"
+                header="Your Calendar"
                 body={(r) =>
                   r.kind === 'OPTIONAL' ? (
                     <Button
@@ -803,8 +869,10 @@ export default function LeaveModule({
                       label={selectedOptionalSet.has(r.id) ? 'Selected' : 'Select'}
                       onClick={() => handleToggleOptionalHoliday(r)}
                     />
+                  ) : applicableHolidaySet.has(r.id) ? (
+                    <Tag value="Inherited" severity="success" />
                   ) : (
-                    <span className="text-xs text-500">Fixed Company Holiday</span>
+                    <span className="text-xs text-500">Other Location/Client</span>
                   )
                 }
               />

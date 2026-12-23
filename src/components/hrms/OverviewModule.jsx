@@ -11,6 +11,7 @@ export default function OverviewModule({ data, onNavigate }) {
     employee,
     leaves = [],
     holidays = [],
+    applicableHolidayIds = [],
     attendance = [],
     payslips = [],
     expenses = [],
@@ -21,13 +22,16 @@ export default function OverviewModule({ data, onNavigate }) {
   } = data;
 
   const totalLeaveAvail =
-    (employee?.annualLeaveBalance || 0) +
-    (employee?.plannedLeaveBalance ?? 12) +
-    (employee?.sickLeaveBalance || 0) +
-    (employee?.casualLeaveBalance || 0);
+    +(
+      (employee?.annualLeaveBalance || 0) +
+      (employee?.plannedLeaveBalance ?? 12) +
+      (employee?.sickLeaveBalance || 0) +
+      (employee?.casualLeaveBalance || 0)
+    ).toFixed(2);
 
   const todayStr = new Date().toISOString().split('T')[0];
-  const nextHoliday = holidays
+  const appSet = new Set(applicableHolidayIds || []);
+  const nextHoliday = (appSet.size > 0 ? holidays.filter((h) => appSet.has(h.id)) : holidays)
     .filter((h) => h.date >= todayStr)
     .sort((a, b) => a.date.localeCompare(b.date))[0] || null;
 

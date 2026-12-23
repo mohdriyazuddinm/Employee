@@ -10,11 +10,19 @@ import EmployeeTable from './EmployeeTable.jsx';
 import EmployeeCardGrid from './EmployeeCardGrid.jsx';
 import ThemeSwitcher from './ThemeSwitcher.jsx';
 import AdminHrmsConsole from './hrms/AdminHrmsConsole.jsx';
-import { fetchAdminHrmsOverview, adminAssignDepartmentRole } from '../services/employeeApi.js';
+import NotificationBell from './hrms/NotificationBell.jsx';
+import {
+  fetchAdminHrmsOverview,
+  adminAssignDepartmentRole,
+  markAdminNotificationRead,
+  markAllAdminNotificationsRead
+} from '../services/employeeApi.js';
 import {
   DEPARTMENT_FILTER_OPTIONS,
   DEPARTMENT_DROPDOWN_OPTIONS,
   ROLE_PRESET_OPTIONS,
+  LOCATION_OPTIONS,
+  CLIENT_OPTIONS,
   getDepartmentSeverity
 } from '../constants/departments.js';
 
@@ -68,6 +76,8 @@ export default function AdminDashboardPage({
   const [assignDepartment, setAssignDepartment] = useState('');
   const [assignRole, setAssignRole] = useState('');
   const [assignManager, setAssignManager] = useState('');
+  const [assignLocation, setAssignLocation] = useState('Hyderabad HQ');
+  const [assignClient, setAssignClient] = useState('Internal');
   const [savingAssign, setSavingAssign] = useState(false);
 
   const loadHrmsOverview = useCallback(async () => {
@@ -170,6 +180,8 @@ export default function AdminDashboardPage({
     setAssignDepartment(emp.department === 'Unassigned' ? 'Engineering' : emp.department || '');
     setAssignRole(emp.designation === 'Pending Assignment' ? '' : emp.designation || '');
     setAssignManager(emp.managerName || 'VP of Operations');
+    setAssignLocation(emp.location || 'Hyderabad HQ');
+    setAssignClient(emp.clientName || 'Internal');
   };
 
   const handleSaveAssignment = async (e) => {
@@ -190,7 +202,9 @@ export default function AdminDashboardPage({
       await adminAssignDepartmentRole(assignTarget.id, {
         department: assignDepartment.trim(),
         designation: assignRole.trim(),
-        managerName: assignManager.trim()
+        managerName: assignManager.trim(),
+        location: assignLocation.trim() || 'Hyderabad HQ',
+        clientName: assignClient.trim() || 'Internal'
       });
       toast?.current?.show({
         severity: 'success',
@@ -379,6 +393,18 @@ export default function AdminDashboardPage({
                 placeholder="Filter by Employee"
                 style={{ minWidth: '210px' }}
                 className="p-inputtext-sm"
+              />
+              <NotificationBell
+                notifications={hrmsData?.notifications || []}
+                onMarkRead={async (id) => {
+                  await markAdminNotificationRead(id);
+                  await loadHrmsOverview();
+                }}
+                onMarkAllRead={async () => {
+                  await markAllAdminNotificationsRead();
+                  await loadHrmsOverview();
+                }}
+                onNavigateLeave={() => setActiveSection('leave')}
               />
               <ThemeSwitcher themeKey={themeKey} onChangeTheme={onChangeTheme} />
               <Button
@@ -655,6 +681,28 @@ export default function AdminDashboardPage({
               placeholder="e.g. VP of Operations"
               className="w-full custom-input"
             />
+          </div>
+          <div className="grid">
+            <div className="col-12 sm:col-6">
+              <label className="text-xs font-bold block mb-1">Office Location</label>
+              <Dropdown
+                value={assignLocation}
+                options={LOCATION_OPTIONS.map((l) => ({ label: l, value: l }))}
+                editable
+                onChange={(e) => setAssignLocation(e.value || 'Hyderabad HQ')}
+                className="w-full"
+              />
+            </div>
+            <div className="col-12 sm:col-6">
+              <label className="text-xs font-bold block mb-1">Client Holiday Calendar</label>
+              <Dropdown
+                value={assignClient}
+                options={CLIENT_OPTIONS.map((c) => ({ label: c, value: c }))}
+                editable
+                onChange={(e) => setAssignClient(e.value || 'Internal')}
+                className="w-full"
+              />
+            </div>
           </div>
           <div className="flex justify-content-end gap-2 pt-2">
             <Button type="button" label="Cancel" text severity="secondary" onClick={() => setAssignTarget(null)} />

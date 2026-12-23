@@ -3,6 +3,7 @@ import { Card } from 'primereact/card';
 import { InputText } from 'primereact/inputtext';
 import { Password } from 'primereact/password';
 import { Calendar } from 'primereact/calendar';
+import { Dropdown } from 'primereact/dropdown';
 import { FileUpload } from 'primereact/fileupload';
 import { Avatar } from 'primereact/avatar';
 import { Button } from 'primereact/button';
@@ -12,7 +13,9 @@ import { Message } from 'primereact/message';
 import ThemeSwitcher from './ThemeSwitcher.jsx';
 import {
   getInitials,
-  formatJoiningDate
+  formatJoiningDate,
+  LOCATION_OPTIONS,
+  CLIENT_OPTIONS
 } from '../constants/departments.js';
 import {
   createEmployee,
@@ -75,6 +78,8 @@ export default function OnboardingLandingPage({
   const [userId, setUserId] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [email, setEmail] = useState('');
+  const [location, setLocation] = useState('Hyderabad HQ');
+  const [clientName, setClientName] = useState('Internal');
   const [dateOfJoining, setDateOfJoining] = useState(new Date());
   const [photoFile, setPhotoFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -525,6 +530,8 @@ export default function OnboardingLandingPage({
         password: signupPassword,
         designation: designation.trim(),
         department: '',
+        location: location || 'Hyderabad HQ',
+        clientName: clientName || 'Internal',
         dateOfJoining,
         photoFile,
         onboardingMode: true
@@ -1342,9 +1349,9 @@ export default function OnboardingLandingPage({
                         </small>
                       </div>
 
-                      {/* Joining Date (Department & Role assigned by Admin) */}
+                      {/* Joining Date + Location / Client Holiday Calendar */}
                       <div className="grid">
-                        <div className="col-12 flex flex-column gap-2">
+                        <div className="col-12 md:col-4 flex flex-column gap-2">
                           <label htmlFor="onboard-doj" className="font-semibold text-xs text-800 flex align-items-center gap-2">
                             <i className="pi pi-calendar theme-accent-text font-bold" />
                             <span>Date of Joining</span>
@@ -1358,11 +1365,39 @@ export default function OnboardingLandingPage({
                             dateFormat="M dd, yy"
                             className="w-full"
                           />
-                          <small className="text-500 text-xs">
-                            Department &amp; official role are assigned by Admin after activation.
-                          </small>
+                        </div>
+                        <div className="col-12 md:col-4 flex flex-column gap-2">
+                          <label htmlFor="onboard-loc" className="font-semibold text-xs text-800 flex align-items-center gap-2">
+                            <i className="pi pi-map-marker theme-accent-text font-bold" />
+                            <span>Office Location</span>
+                          </label>
+                          <Dropdown
+                            inputId="onboard-loc"
+                            value={location}
+                            options={LOCATION_OPTIONS.map((l) => ({ label: l, value: l }))}
+                            editable
+                            onChange={(e) => setLocation(e.value || 'Hyderabad HQ')}
+                            className="w-full"
+                          />
+                        </div>
+                        <div className="col-12 md:col-4 flex flex-column gap-2">
+                          <label htmlFor="onboard-client" className="font-semibold text-xs text-800 flex align-items-center gap-2">
+                            <i className="pi pi-briefcase theme-accent-text font-bold" />
+                            <span>Client Calendar</span>
+                          </label>
+                          <Dropdown
+                            inputId="onboard-client"
+                            value={clientName}
+                            options={CLIENT_OPTIONS.map((c) => ({ label: c, value: c }))}
+                            editable
+                            onChange={(e) => setClientName(e.value || 'Internal')}
+                            className="w-full"
+                          />
                         </div>
                       </div>
+                      <small className="text-500 text-xs">
+                        Opening leave balances (Privilege, Casual, Sick) and Location/Client holidays are credited automatically on joining.
+                      </small>
 
                       {/* Profile Image Upload Box */}
                       <div

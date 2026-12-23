@@ -5,7 +5,9 @@ import {
   WEEKLY_OFF_DAYS,
   BLACKOUT_PERIODS,
   getLeaveBalanceField,
-  getApplicableHolidays
+  normalizeLeaveTypeKey,
+  getApplicableHolidays,
+  getDbHolidays
 } from './hrmsSeed.js';
 
 export function toUtcYmd(dateVal) {
@@ -86,7 +88,7 @@ function sessionsOverlap(aStartSession, bStartSession) {
  */
 export async function evaluateLeavePreview({
   employee,
-  leaveType,
+  leaveType: rawLeaveType,
   startYmd,
   endYmd,
   startSession = 'Full Day',
@@ -95,6 +97,7 @@ export async function evaluateLeavePreview({
   ignoreDocumentCheck = false,
   excludeRequestId = null
 }) {
+  const leaveType = normalizeLeaveTypeKey(rawLeaveType);
   const errors = [];
   const warnings = [];
   const rule = LEAVE_POLICY_RULES[leaveType] || LEAVE_POLICY_RULES.Annual;
@@ -125,8 +128,16 @@ export async function evaluateLeavePreview({
   }
 
   const selectedYear = Number(startYmd.slice(0, 4)) || new Date().getUTCFullYear();
-  const optionalIds = await getEmployeeSelectedOptionalHolidayIds(employee.id, selectedYear);
-  const applicableHolidays = getApplicableHolidays(employee.location || 'All Offices', optionalIds);
+  const [optionalIds, dbHolidays] = await Promise.all([
+    getEmployeeSelectedOptionalHolidayIds(employee.id, selectedYear),
+    getDbHolidays({ onlyAdopted: true })
+  ]);
+  const applicableHolidays = getApplicableHolidays(
+    employee.location || 'All Offices',
+    optionalIds,
+    employee.clientName || 'Internal',
+    dbHolidays
+  );
   const holidayByDate = new Map(applicableHolidays.map((h) => [h.date, h]));
 
   const startBoundaryHoliday = holidayByDate.get(startYmd);
@@ -370,13 +381,20 @@ export async function buildEmployeeBalanceSummary(employee, ledgerRows = [], lea
       .reduce((s, l) => s + Number(l.days || 0), 0)
       .toFixed(2);
 
-    const totalEntitlement = +(opening + accrued + carriedForward + adjustments || LEAVE_TOTAL_QUOTAS[lt] || 0).toFixed(2);
     const available =
       lt === 'LOP'
         ? employee?.lopDaysUsed ?? 0
         : field
         ? +(employee?.[field] ?? LEAVE_TOTAL_QUOTAS[lt] ?? 0).toFixed(2)
         : 0;
+
+    const ledgerSum = +(opening + accrued + carriedForward + adjustments).toFixed(2);
+    const totalEntitlement =
+      lt === 'LOP'
+        ? used
+        : typeLedger.length > 0
+        ? Math.max(0, ledgerSum)
+        : +(available + used + pendingLocked).toFixed(2);
 
     return {
       leaveType: lt,
@@ -385,7 +403,7 @@ export async function buildEmployeeBalanceSummary(employee, ledgerRows = [], lea
       isPaid: rule.isPaid,
       available,
       totalEntitlement,
-      opening: opening || (LEAVE_TOTAL_QUOTAS[lt] ?? 0),
+      opening: typeLedger.length > 0 ? opening : available,
       accrued,
       carriedForward,
       adjustments,

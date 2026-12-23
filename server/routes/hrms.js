@@ -4,8 +4,11 @@ import prisma from '../lib/prisma.js';
 import { verifySessionToken, sanitizeEmployee, sanitizeDirectoryEmployee, EMPLOYEE_SUMMARY_SELECT } from '../lib/password.js';
 import { formatDbErrorMessage } from '../lib/dbError.js';
 import { uploadEmployeePhoto } from '../lib/s3.js';
+import { sendLeaveNotificationEmail } from '../lib/email.js';
 import {
   HOLIDAY_CALENDAR,
+  LOCATION_OPTIONS,
+  CLIENT_OPTIONS,
   OPTIONAL_HOLIDAY_QUOTA,
   WEEKLY_OFF_DAYS,
   BLACKOUT_PERIODS,
@@ -15,7 +18,10 @@ import {
   LEAVE_POLICY_RULES,
   LEAVE_CANCELLATION_POLICY,
   getLeaveBalanceField,
+  normalizeLeaveTypeKey,
   getApplicableHolidays,
+  getDbHolidays,
+  createNotification,
   findOverlappingHoliday,
   canDirectCancelApprovedLeave,
   ensureEmployeeHrmsData
@@ -125,7 +131,9 @@ router.get('/workspace', async (req, res) => {
       leaveLedger,
       optionalHolidays,
       compOffRequests,
-      wfhRequests
+      wfhRequests,
+      dbHolidays,
+      notifications
     ] = await Promise.all([
       prisma.leaveRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.attendanceLog.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
@@ -145,18 +153,35 @@ router.get('/workspace', async (req, res) => {
       prisma.leaveLedger.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.employeeOptionalHoliday.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
       prisma.compOffRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
-      prisma.wfhRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } })
+      prisma.wfhRequest.findMany({ where: { employeeId }, orderBy: { createdAt: 'desc' } }),
+      getDbHolidays({ onlyAdopted: true }),
+      prisma.notification.findMany({
+        where: { audience: 'EMPLOYEE', employeeId },
+        orderBy: { createdAt: 'desc' },
+        take: 30
+      })
     ]);
 
     const surveys = myEngagement.filter((e) => e.kind === 'Survey');
     const selectedOptionalHolidayIds = optionalHolidays.map((o) => o.holidayId);
     const leaveBalances = await buildEmployeeBalanceSummary(req.employee, leaveLedger, leaves);
+    const applicableHolidays = getApplicableHolidays(
+      req.employee.location || 'All Offices',
+      selectedOptionalHolidayIds,
+      req.employee.clientName || 'Internal',
+      dbHolidays
+    );
 
     res.json({
       success: true,
       data: {
         employee: sanitizeEmployee(req.employee),
-        holidays: HOLIDAY_CALENDAR,
+        holidays: dbHolidays,
+        applicableHolidayIds: applicableHolidays.map((h) => h.id),
+        locationOptions: LOCATION_OPTIONS,
+        clientOptions: CLIENT_OPTIONS,
+        notifications,
+        unreadNotificationCount: notifications.filter((n) => !n.isRead).length,
         selectedOptionalHolidayIds,
         optionalHolidayQuota: OPTIONAL_HOLIDAY_QUOTA,
         weeklyOffDays: WEEKLY_OFF_DAYS,
@@ -387,11 +412,47 @@ router.get('/leaves/ledger', async (req, res) => {
   }
 });
 
+// Helper: Notify Admin in-app & via email when an employee submits a leave request
+async function notifyAdminOfLeaveSubmission(employee, leaveReq) {
+  const startLabel = new Date(leaveReq.startDate).toISOString().split('T')[0];
+  const endLabel = new Date(leaveReq.endDate).toISOString().split('T')[0];
+  const ruleName = LEAVE_POLICY_RULES[leaveReq.leaveType]?.name || leaveReq.leaveType;
+
+  await createNotification({
+    audience: 'ADMIN',
+    category: 'LEAVE',
+    refRequestId: leaveReq.id,
+    title: `Leave Request: ${employee.name}`,
+    message: `${employee.name} (${employee.department}) applied for ${ruleName} (${leaveReq.days}d: ${startLabel} → ${endLabel}).`
+  });
+
+  const adminEmail = (process.env.ADMIN_EMAIL || '').trim();
+  if (adminEmail && adminEmail.includes('@') && !adminEmail.endsWith('@company.com')) {
+    sendLeaveNotificationEmail({
+      to: adminEmail,
+      subject: `[TeamPulse] Leave Request from ${employee.name} (${leaveReq.days}d)`,
+      headline: `New Leave Application Pending Review`,
+      badgeText: 'Admin Action Required',
+      badgeColor: '#d97706',
+      recipientName: 'Administrator',
+      summaryText: `<strong>${employee.name}</strong> has submitted a new leave request that requires your approval.`,
+      details: [
+        { label: 'Employee', value: `${employee.name} (${employee.department})` },
+        { label: 'Leave Type', value: ruleName },
+        { label: 'Dates', value: `${startLabel} to ${endLabel}` },
+        { label: 'Days', value: `${leaveReq.days} day(s)` },
+        { label: 'Reason', value: leaveReq.reason }
+      ]
+    }).catch(() => {});
+  }
+}
+
 // POST /api/hrms/holidays/optional/select
 router.post('/holidays/optional/select', async (req, res) => {
   try {
     const { holidayId } = req.body || {};
-    const holiday = HOLIDAY_CALENDAR.find((h) => h.id === holidayId && h.kind === 'OPTIONAL');
+    const dbHolidays = await getDbHolidays({ onlyAdopted: true });
+    const holiday = dbHolidays.find((h) => h.id === holidayId && h.kind === 'OPTIONAL');
     if (!holiday) {
       return res.status(400).json({ success: false, message: 'Valid optional holiday is required.' });
     }
@@ -500,6 +561,7 @@ router.post('/leaves', upload.single('medicalDocument'), async (req, res) => {
 
     if (!isDraft) {
       await lockBalanceAndRecordLedger(req.employee, parsed.leaveType, parsed.days, created.id);
+      await notifyAdminOfLeaveSubmission(req.employee, created);
     }
 
     res.status(201).json({ success: true, data: created, warnings: parsed.warnings });
@@ -560,6 +622,7 @@ router.put('/leaves/:id', upload.single('medicalDocument'), async (req, res) => 
 
     if (!isDraft) {
       await lockBalanceAndRecordLedger(req.employee, parsed.leaveType, parsed.days, updated.id);
+      await notifyAdminOfLeaveSubmission(req.employee, updated);
     }
 
     res.json({ success: true, data: updated, warnings: parsed.warnings });
@@ -617,6 +680,8 @@ router.post('/leaves/:id/submit', async (req, res) => {
         approvalSteps
       }
     });
+
+    await notifyAdminOfLeaveSubmission(req.employee, updated);
 
     res.json({ success: true, data: updated, message: 'Submitted! Leave balance is now locked pending approval.' });
   } catch (err) {
@@ -759,8 +824,16 @@ router.post('/compoff/requests', async (req, res) => {
     }
 
     const dow = new Date(`${ymd}T12:00:00.000Z`).getUTCDay();
-    const optionalIds = await getEmployeeSelectedOptionalHolidayIds(req.employee.id, Number(ymd.slice(0, 4)));
-    const isHoliday = getApplicableHolidays(req.employee.location || 'All Offices', optionalIds).some((h) => h.date === ymd);
+    const [optionalIds, dbHolidays] = await Promise.all([
+      getEmployeeSelectedOptionalHolidayIds(req.employee.id, Number(ymd.slice(0, 4))),
+      getDbHolidays({ onlyAdopted: true })
+    ]);
+    const isHoliday = getApplicableHolidays(
+      req.employee.location || 'All Offices',
+      optionalIds,
+      req.employee.clientName || 'Internal',
+      dbHolidays
+    ).some((h) => h.date === ymd);
     const isWeeklyOff = WEEKLY_OFF_DAYS.includes(dow);
     if (!isHoliday && !isWeeklyOff) {
       return res.status(400).json({
@@ -780,6 +853,14 @@ router.post('/compoff/requests', async (req, res) => {
         reason: reason.trim(),
         status: 'Pending'
       }
+    });
+
+    await createNotification({
+      audience: 'ADMIN',
+      category: 'LEAVE',
+      refRequestId: created.id,
+      title: `Comp-Off Earn Request: ${req.employee.name}`,
+      message: `${req.employee.name} requested +${creditDays}d Comp-Off for working ${hrs}h on ${ymd}.`
     });
 
     res.status(201).json({
@@ -803,8 +884,18 @@ router.post('/wfh/requests', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Valid WFH dates and reason are required.' });
     }
 
-    const optionalIds = await getEmployeeSelectedOptionalHolidayIds(req.employee.id, Number(startYmd.slice(0, 4)));
-    const holidaySet = new Set(getApplicableHolidays(req.employee.location || 'All Offices', optionalIds).map((h) => h.date));
+    const [optionalIds, dbHolidays] = await Promise.all([
+      getEmployeeSelectedOptionalHolidayIds(req.employee.id, Number(startYmd.slice(0, 4))),
+      getDbHolidays({ onlyAdopted: true })
+    ]);
+    const holidaySet = new Set(
+      getApplicableHolidays(
+        req.employee.location || 'All Offices',
+        optionalIds,
+        req.employee.clientName || 'Internal',
+        dbHolidays
+      ).map((h) => h.date)
+    );
     const workingDates = enumerateYmdDates(startYmd, endYmd).filter((d) => {
       const dow = new Date(`${d}T12:00:00.000Z`).getUTCDay();
       return !WEEKLY_OFF_DAYS.includes(dow) && !holidaySet.has(d);
@@ -832,6 +923,14 @@ router.post('/wfh/requests', async (req, res) => {
         reason: reason.trim(),
         status: 'Pending'
       }
+    });
+
+    await createNotification({
+      audience: 'ADMIN',
+      category: 'LEAVE',
+      refRequestId: created.id,
+      title: `WFH Request: ${req.employee.name}`,
+      message: `${req.employee.name} requested WFH (${workingDates.length}d: ${startYmd} → ${endYmd}).`
     });
 
     res.status(201).json({
@@ -1357,6 +1456,51 @@ router.delete('/dependents/:id', async (req, res) => {
   } catch (err) {
     console.error('[DELETE /api/hrms/dependents/:id]', err);
     res.status(500).json({ success: false, message: 'Failed to remove dependent.' });
+  }
+});
+
+// --- EMPLOYEE NOTIFICATIONS ---
+router.get('/notifications', async (req, res) => {
+  try {
+    const items = await prisma.notification.findMany({
+      where: { audience: 'EMPLOYEE', employeeId: req.employee.id },
+      orderBy: { createdAt: 'desc' },
+      take: 40
+    });
+    res.json({ success: true, data: items, unreadCount: items.filter((n) => !n.isRead).length });
+  } catch (err) {
+    console.error('[GET /api/hrms/notifications]', err);
+    res.status(500).json({ success: false, message: 'Failed to load notifications.' });
+  }
+});
+
+router.patch('/notifications/:id/read', async (req, res) => {
+  try {
+    const existing = await prisma.notification.findUnique({ where: { id: req.params.id } });
+    if (!existing || existing.audience !== 'EMPLOYEE' || existing.employeeId !== req.employee.id) {
+      return res.status(404).json({ success: false, message: 'Notification not found.' });
+    }
+    const updated = await prisma.notification.update({
+      where: { id: existing.id },
+      data: { isRead: true }
+    });
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    console.error('[PATCH /api/hrms/notifications/:id/read]', err);
+    res.status(500).json({ success: false, message: 'Failed to mark notification read.' });
+  }
+});
+
+router.post('/notifications/read-all', async (req, res) => {
+  try {
+    await prisma.notification.updateMany({
+      where: { audience: 'EMPLOYEE', employeeId: req.employee.id, isRead: false },
+      data: { isRead: true }
+    });
+    res.json({ success: true, message: 'All notifications marked as read.' });
+  } catch (err) {
+    console.error('[POST /api/hrms/notifications/read-all]', err);
+    res.status(500).json({ success: false, message: 'Failed to mark notifications read.' });
   }
 });
 

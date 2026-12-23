@@ -10,6 +10,8 @@ import { Dialog } from 'primereact/dialog';
 import { Rating } from 'primereact/rating';
 import { Dropdown } from 'primereact/dropdown';
 import { Calendar } from 'primereact/calendar';
+import { InputText } from 'primereact/inputtext';
+import { InputNumber } from 'primereact/inputnumber';
 import { InputTextarea } from 'primereact/inputtextarea';
 import { Image } from 'primereact/image';
 import { Message } from 'primereact/message';
@@ -21,6 +23,10 @@ import {
   adminUpdateCompOffStatus,
   adminUpdateWfhStatus,
   adminRunLeaveAccrual,
+  adminAdjustLeaveBalance,
+  adminCreateHoliday,
+  adminUpdateHoliday,
+  adminDeleteHoliday,
   adminSetLeaveDelegation,
   adminUpdateAttendanceStatus,
   adminUpdateExpenseStatus,
@@ -30,7 +36,9 @@ import {
 import {
   formatJoiningDate,
   getInitials,
-  getDepartmentSeverity
+  getDepartmentSeverity,
+  LOCATION_OPTIONS,
+  CLIENT_OPTIONS
 } from '../../constants/departments.js';
 
 function leaveStatusSeverity(status) {
@@ -88,6 +96,20 @@ export default function AdminHrmsConsole({
   const [delegateTargetId, setDelegateTargetId] = useState(null);
   const [delegateUntil, setDelegateUntil] = useState(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
 
+  // Admin Balance Adjustment State
+  const [adjEmpId, setAdjEmpId] = useState('');
+  const [adjLeaveType, setAdjLeaveType] = useState('Annual');
+  const [adjDays, setAdjDays] = useState(1);
+  const [adjNote, setAdjNote] = useState('');
+
+  // Admin Location & Client Holiday Studio State
+  const [holScopeFilter, setHolScopeFilter] = useState('ALL');
+  const [newHolName, setNewHolName] = useState('');
+  const [newHolDate, setNewHolDate] = useState(new Date());
+  const [newHolScope, setNewHolScope] = useState('LOCATION');
+  const [newHolTarget, setNewHolTarget] = useState('Hyderabad HQ');
+  const [newHolKind, setNewHolKind] = useState('MANDATORY');
+
   if (loading && !hrmsData) {
     return (
       <div className="hrms-card p-6 flex flex-column align-items-center justify-content-center gap-3" style={{ minHeight: '320px' }}>
@@ -107,6 +129,8 @@ export default function AdminHrmsConsole({
   }
 
   const employees = hrmsData?.employees || [];
+  const holidays = hrmsData?.holidays || [];
+  const employeeLeaveMatrix = hrmsData?.employeeLeaveMatrix || [];
   const leaves = hrmsData?.leaves || [];
   const compOffRequests = hrmsData?.compOffRequests || [];
   const wfhRequests = hrmsData?.wfhRequests || [];
@@ -554,7 +578,7 @@ export default function AdminHrmsConsole({
 
             <TabPanel header={`Balances & Accrual Jobs (${employees.length})`} leftIcon="pi pi-wallet mr-2">
               <div className="flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-                <span className="text-xs text-600">Run monthly accruals (+1.25 Annual, +1.0 Planned up to cap) or year-end carry-forward/lapse jobs:</span>
+                <span className="text-xs text-600">Run monthly accruals (+1.25 Privilege, +1.0 Planned up to cap) or year-end carry-forward/lapse jobs:</span>
                 <div className="flex gap-2">
                   <Button
                     label="Run Monthly Accrual"
@@ -575,16 +599,241 @@ export default function AdminHrmsConsole({
                   />
                 </div>
               </div>
+
+              {/* Admin Manual Balance Credit / Debit Form */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!adjEmpId || !adjDays || !adjNote.trim()) return;
+                  runAction(
+                    'adjust-balance',
+                    async () => {
+                      await adminAdjustLeaveBalance({
+                        employeeId: adjEmpId,
+                        leaveType: adjLeaveType,
+                        days: adjDays,
+                        note: adjNote.trim()
+                      });
+                      setAdjNote('');
+                    },
+                    'Leave balance adjusted & employee notified.'
+                  );
+                }}
+                className="surface-100 p-3 border-round-xl mb-3"
+              >
+                <div className="text-sm font-bold text-900 mb-2">Manual Leave Credit / Debit Adjustment</div>
+                <div className="grid align-items-end">
+                  <div className="col-12 md:col-3">
+                    <label className="text-xs font-bold block mb-1">Employee *</label>
+                    <Dropdown
+                      value={adjEmpId}
+                      options={employees.map((e) => ({ label: `${e.name} (${e.department})`, value: e.id }))}
+                      onChange={(e) => setAdjEmpId(e.value)}
+                      placeholder="Select employee..."
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="col-12 md:col-3">
+                    <label className="text-xs font-bold block mb-1">Leave Type *</label>
+                    <Dropdown
+                      value={adjLeaveType}
+                      options={[
+                        { label: 'Privilege / Earned (PL/EL)', value: 'Annual' },
+                        { label: 'Planned Leave (PL)', value: 'Planned' },
+                        { label: 'Sick Leave (SL)', value: 'Sick' },
+                        { label: 'Casual Leave (CL)', value: 'Casual' },
+                        { label: 'Comp-Off', value: 'Comp-Off' },
+                        { label: 'WFH Quota', value: 'WFH' },
+                        { label: 'Bereavement', value: 'Bereavement' }
+                      ]}
+                      onChange={(e) => setAdjLeaveType(e.value)}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="col-6 md:col-2">
+                    <label className="text-xs font-bold block mb-1">Days (+/-) *</label>
+                    <InputNumber value={adjDays} onValueChange={(e) => setAdjDays(e.value ?? 0)} step={0.5} min={-30} max={60} className="w-full" />
+                  </div>
+                  <div className="col-6 md:col-2">
+                    <label className="text-xs font-bold block mb-1">Audit Reason *</label>
+                    <InputText value={adjNote} onChange={(e) => setAdjNote(e.target.value)} placeholder="Bonus / correction..." className="w-full custom-input" />
+                  </div>
+                  <div className="col-12 md:col-2">
+                    <Button
+                      type="submit"
+                      label="Apply"
+                      icon="pi pi-check"
+                      size="small"
+                      className="btn-primary-emerald w-full"
+                      loading={busyId === 'adjust-balance'}
+                      disabled={!adjEmpId || !adjDays || !adjNote.trim()}
+                    />
+                  </div>
+                </div>
+              </form>
+
               <DataTable value={employees} paginator={employees.length > 8} rows={8} stripedRows responsiveLayout="scroll">
                 <Column header="Employee" body={(e) => <EmployeeCell row={{ employeeName: e.name, employeeDepartment: e.department, employeeUserId: e.userId, employeePhotoUrl: e.photoUrl }} />} />
-                <Column header="Annual" body={(e) => <span className="white-space-nowrap"><strong>{e.annualLeaveBalance ?? 14}</strong> / 14 d</span>} />
-                <Column header="Planned" body={(e) => <span className="white-space-nowrap"><strong>{e.plannedLeaveBalance ?? 12}</strong> / 12 d</span>} />
-                <Column header="Sick" body={(e) => <span className="white-space-nowrap"><strong>{e.sickLeaveBalance ?? 8}</strong> / 8 d</span>} />
-                <Column header="Casual" body={(e) => <span className="white-space-nowrap"><strong>{e.casualLeaveBalance ?? 6}</strong> / 6 d</span>} />
-                <Column header="Bereav." body={(e) => <span className="white-space-nowrap"><strong>{e.bereavementLeaveBalance ?? 5}</strong> / 5 d</span>} />
-                <Column header="Comp-Off" body={(e) => <span className="white-space-nowrap"><strong>{e.compOffBalance ?? 2}</strong> / 2 d</span>} />
-                <Column header="WFH" body={(e) => <Tag value={`${e.wfhBalance ?? 4} / 4 d`} severity="info" />} />
+                <Column header="Loc / Client" body={(e) => <div className="text-xs"><strong>{e.location || 'Hyderabad HQ'}</strong><div className="text-500">{e.clientName || 'Internal'}</div></div>} />
+                <Column
+                  header="Totals (Credited / Used / Locked / Avail)"
+                  body={(e) => {
+                    const m = employeeLeaveMatrix.find((x) => x.employeeId === e.id);
+                    if (!m) return <span className="text-xs text-500">—</span>;
+                    return (
+                      <div className="text-xs white-space-nowrap">
+                        <strong>{m.totalCredited}d</strong> total &bull; <span className="text-indigo-600">{m.totalUsed}d used</span> &bull; <span className="text-amber-600">{m.totalLocked}d lock</span> &bull; <strong className="text-emerald-600">{m.totalAvailable}d avail</strong>
+                      </div>
+                    );
+                  }}
+                />
+                <Column header="Privilege" body={(e) => <span className="white-space-nowrap"><strong>{e.annualLeaveBalance ?? 15}</strong> d</span>} />
+                <Column header="Sick" body={(e) => <span className="white-space-nowrap"><strong>{e.sickLeaveBalance ?? 8}</strong> d</span>} />
+                <Column header="Casual" body={(e) => <span className="white-space-nowrap"><strong>{e.casualLeaveBalance ?? 6}</strong> d</span>} />
+                <Column header="Comp-Off" body={(e) => <span className="white-space-nowrap"><strong>{e.compOffBalance ?? 0}</strong> d</span>} />
+                <Column header="WFH" body={(e) => <Tag value={`${e.wfhBalance ?? 4} d`} severity="info" />} />
                 <Column header="LOP Used" body={(e) => <span>{e.lopDaysUsed ?? 0} d</span>} />
+              </DataTable>
+            </TabPanel>
+
+            <TabPanel header={`Location & Client Holidays (${holidays.length})`} leftIcon="pi pi-globe mr-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newHolName.trim() || !newHolDate) return;
+                  const yyyy = newHolDate.getFullYear();
+                  const mm = String(newHolDate.getMonth() + 1).padStart(2, '0');
+                  const dd = String(newHolDate.getDate()).padStart(2, '0');
+                  runAction(
+                    'add-holiday',
+                    async () => {
+                      await adminCreateHoliday({
+                        name: newHolName.trim(),
+                        date: `${yyyy}-${mm}-${dd}`,
+                        scope: newHolScope,
+                        target: newHolScope === 'GLOBAL' ? 'All Offices' : newHolTarget,
+                        kind: newHolKind,
+                        adopted: true
+                      });
+                      setNewHolName('');
+                    },
+                    'Holiday added & adopted!'
+                  );
+                }}
+                className="surface-100 p-3 border-round-xl mb-3"
+              >
+                <div className="text-sm font-bold text-900 mb-2">Add Location-Based or Client-Based Holiday</div>
+                <div className="grid align-items-end">
+                  <div className="col-12 md:col-3">
+                    <label className="text-xs font-bold block mb-1">Holiday Name *</label>
+                    <InputText value={newHolName} onChange={(e) => setNewHolName(e.target.value)} placeholder="e.g., US Thanksgiving" className="w-full custom-input" />
+                  </div>
+                  <div className="col-6 md:col-2">
+                    <label className="text-xs font-bold block mb-1">Date *</label>
+                    <Calendar value={newHolDate} onChange={(e) => setNewHolDate(e.value)} dateFormat="M dd, yy" className="w-full" />
+                  </div>
+                  <div className="col-6 md:col-2">
+                    <label className="text-xs font-bold block mb-1">Scope</label>
+                    <Dropdown
+                      value={newHolScope}
+                      options={[
+                        { label: 'Location-Based', value: 'LOCATION' },
+                        { label: 'Client-Based', value: 'CLIENT' },
+                        { label: 'Company-Wide', value: 'GLOBAL' }
+                      ]}
+                      onChange={(e) => {
+                        setNewHolScope(e.value);
+                        if (e.value === 'CLIENT') setNewHolTarget(CLIENT_OPTIONS[1]);
+                        else if (e.value === 'LOCATION') setNewHolTarget(LOCATION_OPTIONS[1]);
+                        else setNewHolTarget('All Offices');
+                      }}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="col-6 md:col-2">
+                    <label className="text-xs font-bold block mb-1">Target Location / Client</label>
+                    <Dropdown
+                      value={newHolTarget}
+                      disabled={newHolScope === 'GLOBAL'}
+                      editable
+                      options={
+                        newHolScope === 'CLIENT'
+                          ? CLIENT_OPTIONS.filter((c) => c !== 'Internal').map((c) => ({ label: c, value: c }))
+                          : LOCATION_OPTIONS.map((l) => ({ label: l, value: l }))
+                      }
+                      onChange={(e) => setNewHolTarget(e.value || '')}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="col-6 md:col-2">
+                    <label className="text-xs font-bold block mb-1">Classification</label>
+                    <Dropdown
+                      value={newHolKind}
+                      options={[
+                        { label: 'Mandatory', value: 'MANDATORY' },
+                        { label: 'Optional', value: 'OPTIONAL' }
+                      ]}
+                      onChange={(e) => setNewHolKind(e.value)}
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="col-12 md:col-1">
+                    <Button type="submit" icon="pi pi-plus" label="Add" size="small" className="btn-primary-emerald w-full" loading={busyId === 'add-holiday'} disabled={!newHolName.trim()} />
+                  </div>
+                </div>
+              </form>
+
+              <div className="flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                <span className="text-xs text-600">Adopt or disable Location &amp; Client holidays per organizational requirement.</span>
+                <Dropdown
+                  value={holScopeFilter}
+                  options={[
+                    { label: 'All Scopes', value: 'ALL' },
+                    { label: 'Location-Based', value: 'LOCATION' },
+                    { label: 'Client-Based', value: 'CLIENT' },
+                    { label: 'Company-Wide', value: 'GLOBAL' }
+                  ]}
+                  onChange={(e) => setHolScopeFilter(e.value)}
+                  className="w-13rem"
+                />
+              </div>
+
+              <DataTable
+                value={holidays.filter((h) => holScopeFilter === 'ALL' || (h.scope || 'GLOBAL') === holScopeFilter)}
+                paginator={holidays.length > 8}
+                rows={8}
+                stripedRows
+                responsiveLayout="scroll"
+              >
+                <Column field="date" header="Date" body={(r) => <strong className="white-space-nowrap">{formatJoiningDate(r.date)}</strong>} sortable />
+                <Column field="name" header="Holiday Name" body={(r) => <span className="font-bold text-900">{r.name}</span>} />
+                <Column field="scope" header="Scope" body={(r) => <Tag value={r.scope || 'GLOBAL'} severity={r.scope === 'CLIENT' ? 'info' : r.scope === 'LOCATION' ? 'warning' : 'secondary'} />} />
+                <Column field="target" header="Location / Client" />
+                <Column field="kind" header="Kind" body={(r) => <Tag value={r.kind || 'MANDATORY'} severity={r.kind === 'OPTIONAL' ? 'warning' : 'success'} />} />
+                <Column
+                  header="Adopt Status"
+                  body={(r) => (
+                    <div className="flex gap-2">
+                      <Button
+                        size="small"
+                        outlined={!r.adopted}
+                        severity={r.adopted ? 'success' : 'secondary'}
+                        icon={r.adopted ? 'pi pi-check-circle' : 'pi pi-circle'}
+                        label={r.adopted ? 'Adopted' : 'Not Adopted'}
+                        disabled={busyId === r.id}
+                        onClick={() => runAction(r.id, () => adminUpdateHoliday(r.id, { adopted: !r.adopted }), `${r.name} ${!r.adopted ? 'adopted' : 'unadopted'}.`)}
+                      />
+                      <Button
+                        size="small"
+                        text
+                        severity="danger"
+                        icon="pi pi-trash"
+                        disabled={busyId === r.id}
+                        onClick={() => runAction(r.id, () => adminDeleteHoliday(r.id), `Deleted ${r.name}.`)}
+                      />
+                    </div>
+                  )}
+                />
               </DataTable>
             </TabPanel>
 

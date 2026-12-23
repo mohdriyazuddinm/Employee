@@ -15,7 +15,13 @@ import EngagementModule from './hrms/EngagementModule.jsx';
 import DirectoryOrgModule from './hrms/DirectoryOrgModule.jsx';
 import TicketsModule from './hrms/TicketsModule.jsx';
 import BankDependentsModule from './hrms/BankDependentsModule.jsx';
-import { fetchHrmsWorkspace, forgotPassword } from '../services/employeeApi.js';
+import NotificationBell from './hrms/NotificationBell.jsx';
+import {
+  fetchHrmsWorkspace,
+  forgotPassword,
+  markEmployeeNotificationRead,
+  markAllEmployeeNotificationsRead
+} from '../services/employeeApi.js';
 import { getInitials } from '../constants/departments.js';
 
 const NAV_ITEMS = [
@@ -164,6 +170,7 @@ export default function EmployeeWorkspacePage({
             employee={workspaceData.employee}
             leaves={workspaceData.leaves}
             holidays={workspaceData.holidays}
+            applicableHolidayIds={workspaceData.applicableHolidayIds}
             selectedOptionalHolidayIds={workspaceData.selectedOptionalHolidayIds}
             optionalHolidayQuota={workspaceData.optionalHolidayQuota}
             weeklyOffDays={workspaceData.weeklyOffDays}
@@ -291,6 +298,18 @@ export default function EmployeeWorkspacePage({
             </div>
 
             <div className="flex flex-wrap align-items-center gap-2">
+              <NotificationBell
+                notifications={workspaceData?.notifications || []}
+                onMarkRead={async (id) => {
+                  await markEmployeeNotificationRead(id);
+                  await loadWorkspace();
+                }}
+                onMarkAllRead={async () => {
+                  await markAllEmployeeNotificationsRead();
+                  await loadWorkspace();
+                }}
+                onNavigateLeave={() => setActiveTab('leave')}
+              />
               <ThemeSwitcher themeKey={themeKey} onChangeTheme={onChangeTheme} />
               <Button
                 label="Admin"

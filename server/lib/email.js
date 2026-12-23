@@ -240,3 +240,52 @@ export async function sendPasswordResetEmail({ to, name, userId, resetLink }) {
     html
   });
 }
+
+/**
+ * Sends a styled HTML leave workflow notification email (non-blocking).
+ */
+export async function sendLeaveNotificationEmail({
+  to,
+  subject,
+  headline,
+  badgeText = 'Leave Update',
+  badgeColor = '#4f46e5',
+  recipientName = 'Team Member',
+  summaryText = '',
+  details = []
+}) {
+  if (!to || !String(to).includes('@')) {
+    return { sent: false, warning: 'Recipient email not configured.' };
+  }
+  const rowsHtml = details
+    .map(
+      (d) =>
+        `<div style="margin:6px 0;"><span style="font-weight:600;color:#475569;display:inline-block;width:135px;">${d.label}:</span> <strong>${d.value}</strong></div>`
+    )
+    .join('');
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="en">
+      <head><meta charset="UTF-8" /></head>
+      <body style="font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;background:#f4f6fb;margin:0;padding:24px;color:#1e293b;">
+        <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e2e8f0;">
+          <div style="background:${badgeColor};color:#ffffff;padding:22px 28px;">
+            <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;opacity:0.9;">${badgeText}</div>
+            <h1 style="margin:6px 0 0;font-size:20px;font-weight:700;">${headline}</h1>
+          </div>
+          <div style="padding:24px 28px;line-height:1.6;font-size:14px;">
+            <p>Hi <strong>${recipientName}</strong>,</p>
+            <p>${summaryText}</p>
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px;margin:16px 0;">
+              ${rowsHtml}
+            </div>
+            <p style="font-size:12px;color:#64748b;">Sign in to TeamPulse Portal to view full leave balance &amp; ledger details.</p>
+          </div>
+        </div>
+      </body>
+    </html>
+  `;
+
+  return dispatchHtmlEmail({ to, subject, html });
+}
